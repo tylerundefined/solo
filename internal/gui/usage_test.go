@@ -23,7 +23,7 @@ func demoLimits() []agent.Event {
 	}
 }
 
-// Each known limit gets its own bar at the foot of the rail, and no notice.
+// Each known limit gets its own bar at the foot of Solo's chat, and no notice.
 func TestUsageBars(t *testing.T) {
 	f := demoBackend()
 	f.rate = demoLimits()
@@ -36,7 +36,7 @@ func TestUsageBars(t *testing.T) {
 	if u.Has("usage-notice") {
 		t.Error("a notice beside the bars")
 	}
-	for _, k := range []string{"usage-pace-five_hour", "usage-pace-seven_day", "usage-pace-seven_day_opus"} {
+	for _, k := range []string{"board-usage-pace-five_hour", "board-usage-pace-seven_day", "board-usage-pace-seven_day_opus"} {
 		if !u.Has(k) {
 			t.Errorf("no pace tick %s", k)
 		}
@@ -49,7 +49,7 @@ func TestUsagePaceTickClicksThrough(t *testing.T) {
 	f := demoBackend()
 	f.rate = demoLimits()
 	a, u := newUI(t, f)
-	u.Click("usage-pace-seven_day")
+	u.Click("board-usage-pace-seven_day")
 	u.Settle()
 	if !a.usageOpen.Peek() {
 		t.Error("a click on the pace tick doesn't open the Usage page")
@@ -72,7 +72,7 @@ func TestUsageNoPaceTick(t *testing.T) {
 	if !u.Has("usage-five_hour") || !u.Has("usage-overage") {
 		t.Fatal("no bars")
 	}
-	if u.Has("usage-pace-five_hour") || u.Has("usage-pace-overage") {
+	if u.Has("board-usage-pace-five_hour") || u.Has("board-usage-pace-overage") {
 		t.Error("a pace tick with no pace known")
 	}
 }

@@ -249,12 +249,14 @@ func TestCopyImageFromMessage(t *testing.T) {
 	f := demoBackend()
 	shot := sampleScreenshot(t.TempDir(), color.RGBA{240, 170, 60, 255})
 	f.add(core.OrchestratorID, core.ItemUser, core.UserData{Text: "Look", Images: []string{shot}})
-	a, u := newUI(t, f)
+	a, u := newUIWith(t, f, wideChat)
 	u.WaitFor("the image to load", func() bool { return u.HasRole(access.RoleButton, "View image") })
 	u.Settle()
 	u.ByRole(access.RoleButton, "View image").RightClick()
 	u.Frame()
-	u.ByRole(access.RoleMenuItem, "Copy image").Click()
+	// The menu opens by the image, at the chat's right edge; it is clicked clear of the pane's divider.
+	item := u.ByRole(access.RoleMenuItem, "Copy image").Bounds()
+	u.ClickAt(item.X+20, item.Y+item.H/2)
 	u.Settle()
 	if img := u.ClipboardImage(); img == nil || img.Bounds().Dx() != 640 {
 		t.Fatalf("copied %v", img)

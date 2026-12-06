@@ -28,6 +28,7 @@ func TestSelectionShowsOverInlineCode(t *testing.T) {
 			f.add(core.OrchestratorID, core.ItemAssistant, core.TextData{Text: text})
 			a := New(f)
 			a.items = map[string]*ui.Signal[[]core.Item]{}
+			wideChat(a)
 			u := uitest.New(t, a.Root, uitest.Size(1440, 900), uitest.Theme(th))
 			t.Cleanup(u.Close)
 			started(a, u)

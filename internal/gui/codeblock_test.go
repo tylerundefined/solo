@@ -18,7 +18,7 @@ func TestLongCodeLineScrolls(t *testing.T) {
 	f := demoBackend()
 	f.add(core.OrchestratorID, core.ItemUser, core.UserData{Text: "Shorten this:\n\n" + longCode})
 	f.add(core.OrchestratorID, core.ItemAssistant, core.TextData{Text: "Here it is:\n\n" + longCode})
-	_, u := newUIWith(t, f, func(a *App) { a.items = map[string]*ui.Signal[[]core.Item]{} })
+	_, u := newUIWith(t, f, func(a *App) { a.items = map[string]*ui.Signal[[]core.Item]{}; wideChat(a) })
 	u.Settle()
 	var blocks []*access.Node
 	u.Tree().Walk(func(n *access.Node) bool {
@@ -48,7 +48,7 @@ func TestCodeBlockCopyButton(t *testing.T) {
 	f := demoBackend()
 	f.add(core.OrchestratorID, core.ItemUser, core.UserData{Text: "Why does this fail?\n\n```\nmake: *** No rule to make target 'all'.\n```"})
 	f.add(core.OrchestratorID, core.ItemAssistant, core.TextData{Text: shotCode})
-	_, u := newUIWith(t, f, func(a *App) { a.items = map[string]*ui.Signal[[]core.Item]{} })
+	_, u := newUIWith(t, f, func(a *App) { a.items = map[string]*ui.Signal[[]core.Item]{}; wideChat(a) })
 	u.Settle()
 	want := []string{
 		"make: *** No rule to make target 'all'.",

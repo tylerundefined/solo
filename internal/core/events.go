@@ -56,10 +56,7 @@ func (c *Core) onEvent(e agent.Event) {
 		if !t.inTurn { // after a steer the turn carries on, and keeps its start
 			t.turnStart = now()
 			t.thought = ""
-			c.briefTurnStartLocked(t)
-			if onCard && t.row.Kind == store.KindLead {
-				changes = append(changes, c.leadTurnStartLocked(t)...)
-			}
+			cardTurnStartLocked(t)
 		}
 		t.inTurn = true
 		t.retry = ""
@@ -99,13 +96,11 @@ func (c *Core) onEvent(e agent.Event) {
 		if !e.IsRoot() {
 			break // subagent messages are summarized by their task items
 		}
-		briefed := false // something the brief's digest shows (briefDigest), not thinking alone
 		for _, b := range e.Blocks {
 			switch b.Type {
 			case "text":
 				if b.Text != "" {
 					c.addItemLocked(t, ItemAssistant, "", TextData{Text: b.Text, Images: c.ImagesIn(b.Text)})
-					briefed = briefed || !IsNoted(b.Text)
 				}
 			case "thinking":
 				if b.Text != "" {
@@ -120,7 +115,9 @@ func (c *Core) onEvent(e agent.Event) {
 					t.tools = map[string]int64{}
 				}
 				t.tools[b.ID] = itemID
-				briefed = true
+				if c.cardTodosLocked(t, b.Name, b.Input) {
+					threadChanged = true
+				}
 			}
 		}
 		// The complete message replaces what streamed for it.
@@ -134,9 +131,6 @@ func (c *Core) onEvent(e agent.Event) {
 		}
 		t.live = kept
 		itemsChanged, streamChanged = true, true
-		if briefed {
-			c.briefActivityLocked(t)
-		}
 
 	case agent.EventToolResult:
 		if !e.IsRoot() {
@@ -148,9 +142,6 @@ func (c *Core) onEvent(e agent.Event) {
 				t.notePRHintsLocked(*d) // a pull request it opened itself, linked when the turn ends
 			})
 			delete(t.tools, e.ToolUseID)
-			if e.IsError { // the digest shows a call's result only when it failed (toolLine)
-				c.briefActivityLocked(t)
-			}
 			if t.step != nil && t.step.ID == e.ToolUseID {
 				t.step = nil
 				threadChanged = true
@@ -180,7 +171,6 @@ func (c *Core) onEvent(e agent.Event) {
 				TaskID: e.TaskID, Description: e.Description, TaskType: e.TaskType, Status: "running",
 				ToolUseID: e.ToolUseID, Background: e.Background,
 			})
-			c.briefActivityLocked(t)
 			itemsChanged = true
 			break
 		}
@@ -272,7 +262,6 @@ func (c *Core) onEvent(e agent.Event) {
 		}
 		c.addItemTurnLocked(t, turnUUID, TurnData{Status: e.Status, Reason: e.Reason, Error: e.Error,
 			DurationMs: e.DurationMs, CostUSD: e.TotalCostUSD})
-		c.briefTurnEndLocked(t)
 		if e.TotalCostUSD > 0 {
 			// The session's cost so far: what this turn cost is how much it grew. A claude process that
 			// started again (a restart, a resume) counts from zero, so its first turn cost its total.
@@ -312,10 +301,10 @@ func (c *Core) onEvent(e agent.Event) {
 			status = StatusInterrupted
 		}
 		changes = append(changes, c.settleLocked(t, status, errText)...)
+		c.cardTurnEndLocked(t)
 
 	case agent.EventExited:
 		t.inTurn = false
-		c.briefStopLocked(t)
 		t.step = nil
 		t.live, t.liveTxt = nil, nil
 		if e.Error != "" {
@@ -351,7 +340,7 @@ func (c *Core) onEvent(e agent.Event) {
 	}
 	c.notify(changes...)
 	if onCard && ((e.Kind == agent.EventTurnEnd && !e.Steered && e.QueuedTurns == 0) || settledBg) {
-		go c.cardSettled(id)
+		go c.cardTurnEnded(id)
 	}
 	if e.Kind == agent.EventTurnEnd || e.Kind == agent.EventExited || settledBg {
 		c.schedule()
@@ -464,11 +453,12 @@ func (c *Core) bgWakeTimeout(id string, gen int) {
 	}
 	t.bgWake = false
 	changes := c.settleLocked(t, StatusIdle, "")
+	c.cardTurnEndLocked(t)
 	onCard := t.row.Card != ""
 	c.mu.Unlock()
 	c.notify(changes...)
 	if onCard {
-		go c.cardSettled(id) // a lead's call that waited on the work, say
+		go c.cardTurnEnded(id)
 	}
 	c.schedule()
 	go c.countChanges(id)
@@ -524,7 +514,11 @@ func (c *Core) onToolCall(ctx context.Context, p agent.ToolCallParams) (agent.To
 	h := c.tools
 	c.mu.Unlock()
 	if t != nil && t.row.Kind == store.KindLead {
-		text, isErr := c.leadTool(t, p.Name, p.Args)
+		text, isErr := c.reviewTool(t, p.Name, p.Args)
+		return agent.ToolCallResult{Text: text, IsError: isErr}, nil
+	}
+	if t != nil && t.isCardBuilder() && (p.Name == toolAddRepo || p.Name == toolRemoveRepo) {
+		text, isErr := c.folderTool(t, p.Name, p.Args)
 		return agent.ToolCallResult{Text: text, IsError: isErr}, nil
 	}
 	if t != nil {
@@ -565,9 +559,6 @@ func (c *Core) onAsk(ctx context.Context, p agent.AskParams) (agent.AskResult, e
 	}
 	for i := range p.Questions {
 		p.Questions[i].Secret = nil // only request_secret asks for a secret
-	}
-	if cs := t.card(); cs != nil && cs.Lead != "" {
-		go c.cardBuilderAsked(id, p.Questions) // its lead answers it if it can; it runs once the question shows
 	}
 	res, _ := c.askLocked(ctx, t, key, p.Questions)
 	return res, nil

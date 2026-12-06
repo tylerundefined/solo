@@ -442,6 +442,20 @@ func init() {
 			}
 			return nil, nil, a.Thread, c.h.b.SetThreadModel(ctx, a.Thread, a.Model, a.Effort)
 		}},
+		"reviewCard": {write: true, run: func(ctx context.Context, c *conn, p json.RawMessage, _ []byte) (any, []byte, string, error) {
+			a, err := decode[modelParams](p)
+			if err == nil {
+				err = checkID("thread", a.Thread)
+			}
+			if err == nil && len(a.Model) > 256 {
+				err = invalid("that isn't a model")
+			}
+			if err != nil {
+				return nil, nil, "", err
+			}
+			return nil, nil, a.Thread, c.h.b.ReviewCard(ctx, a.Thread, a.Model)
+		}},
+		"stopCard": thread(true, func(ctx context.Context, b api.Backend, id string) error { return b.StopCard(ctx, id) }),
 		"setScratch": {write: true, run: func(ctx context.Context, c *conn, p json.RawMessage, _ []byte) (any, []byte, string, error) {
 			a, err := decode[scratchParams](p)
 			if err == nil {

@@ -39,7 +39,7 @@ func TestAgentMessageShowsItsImages(t *testing.T) {
 			"![Elsewhere](" + filepath.ToSlash(other) + ")",
 		Images: []string{att},
 	})
-	a, u := newUI(t, f)
+	a, u := newUIWith(t, f, wideChat)
 	u.WaitFor("the image to load", func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()

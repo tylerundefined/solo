@@ -34,7 +34,9 @@
 //	slowclose <ms>             completes; closing the session later takes ms
 //	Write the pull request …   in a session started with skills: writes pull request text as Claude
 //	                           would with them (see skillTurn)
-//	a board card lead's message (core/card.go): calls its card tool, as a lead would (leadAction)
+//	todos <a>|<b>|><c>         writes a todo list (TodoWrite): a and b completed, c (after ">") in
+//	                           progress, then completes
+//	a card review's message (core/card.go): calls its review tool, as a reviewer would (reviewAction)
 //	anything else              completes with result "echo: <text> resume=<bool>"
 //
 // Started for a one-shot call (claudesdk.Complete: --max-turns), it names a branch from the prompt's
@@ -514,13 +516,26 @@ func (f *fake) turn(uuid, text string) {
 		if strings.HasPrefix(rest, "quiet") {
 			result = "(noted)"
 		}
+	case "todos":
+		var todos []any
+		for _, td := range strings.Split(rest, "|") {
+			st := "completed"
+			if c, ok := strings.CutPrefix(td, ">"); ok {
+				td, st = c, "in_progress"
+			}
+			todos = append(todos, map[string]any{"content": td, "status": st, "activeForm": td + "ing"})
+		}
+		id := toolID()
+		f.toolUse(id, "TodoWrite", map[string]any{"todos": todos})
+		f.toolResult(id, "Todos have been modified successfully.", false)
+		result = "did the todos"
 	case "fail":
 		status, errText = "failed", "scripted failure"
 	case "lose":
 		status, errText = "failed", "No conversation found with session ID: fake"
 	default:
 		result = fmt.Sprintf("echo: %s resume=%v", text, f.resumed)
-		if tool, args := leadAction(text); tool != "" {
+		if tool, args := reviewAction(text); tool != "" {
 			id := toolID()
 			f.toolUse(id, "mcp__card__"+tool, args)
 			b, _ := json.Marshal(args)
@@ -550,55 +565,24 @@ func completeAnswer(prompt string) string {
 	return "feat/" + strings.ReplaceAll(strings.ToLower(title), " ", "-")
 }
 
-// leadAction is the card tool a board card's lead calls for a message from Solo, or "" for a message
-// that isn't to a lead: it briefs the builder with the user's words, answers its questions with
-// "Tabs", and reviews its work by quoting its report. Words that start with "model:<model>/<effort> "
-// brief the builder on that model and effort (either may be empty), with the rest as its instructions.
-func leadAction(text string) (string, map[string]any) {
-	para := func(prefix string) string {
-		rest := strings.TrimLeft(strings.TrimPrefix(text, prefix), "\n")
-		if i := strings.Index(rest, "\n\n"); i >= 0 {
-			rest = rest[:i]
-		}
-		return strings.TrimSpace(rest)
+// reviewAction is the tool call a card's reviewer makes for Solo's message asking for a review, or ""
+// for a message that isn't one: no findings when the message says "nofindings" (in the task or a reply
+// since), else one must-fix finding that quotes the task.
+func reviewAction(text string) (string, map[string]any) {
+	const prefix = "Review this card's work. The task:"
+	if !strings.HasPrefix(text, prefix) {
+		return "", nil
 	}
-	switch {
-	case strings.HasPrefix(text, "New card from the user:"):
-		ask := para("New card from the user:")
-		if strings.HasPrefix(ask, "unclear") {
-			return "report", map[string]any{"message": "Needs you: which page?", "need": "input"}
-		}
-		return "brief_builder", briefArgs(ask)
-	case strings.HasPrefix(text, "The user replied:"):
-		return "brief_builder", briefArgs(para("The user replied:"))
-	case strings.HasPrefix(text, "The builder asks:"):
-		return "answer_builder", map[string]any{"answer": "Tabs"}
+	task := strings.TrimLeft(strings.TrimPrefix(text, prefix), "\n")
+	if i := strings.Index(task, "\n\n"); i >= 0 {
+		task = task[:i]
 	}
-	for _, marker := range []string{"The builder finished. Its report:", "The builder failed. Its report:"} {
-		if i := strings.Index(text, marker); i >= 0 {
-			text = text[i:]
-			return "report", map[string]any{"message": "✓ Reviewed: " + para(marker), "need": "review"}
-		}
+	task = strings.TrimSpace(task)
+	if strings.Contains(text, "nofindings") {
+		return "review", map[string]any{"summary": "Looks right.", "findings": []any{}}
 	}
-	return "", nil
-}
-
-// briefArgs are brief_builder's arguments for the user's words (see leadAction).
-func briefArgs(words string) map[string]any {
-	spec, rest, ok := strings.Cut(words, " ")
-	m, found := strings.CutPrefix(spec, "model:")
-	if !ok || !found {
-		return map[string]any{"instructions": words}
-	}
-	model, effort, _ := strings.Cut(m, "/")
-	args := map[string]any{"instructions": rest}
-	if model != "" {
-		args["model"] = model
-	}
-	if effort != "" {
-		args["effort"] = effort
-	}
-	return args
+	return "review", map[string]any{"summary": "One thing to fix.", "findings": []any{
+		map[string]any{"severity": "must", "file": "hello.txt", "line": 1, "text": "Check: " + task}}}
 }
 
 // runCommand runs a command with sh in dir, as Claude's Bash tool does, with its tool use and result,

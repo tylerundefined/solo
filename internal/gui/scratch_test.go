@@ -87,14 +87,7 @@ func TestScratchInTheApp(t *testing.T) {
 		u.WaitFor("the app to read the thread", func() bool { th, _ := a.thread(id); return th.Scratch == scratch })
 		u.Settle()
 	}
-	a.railQuery.Set("settings page")
-	u.Settle()
-	if !u.HasRole(access.RoleButton, "Mark “Move settings page to new form components” done") {
-		t.Fatal("no one-click Done in the rail for a scratch thread")
-	}
-
 	a.openThread(id, "conversation")
-	u.WaitFor("the panel to slide in", func() bool { return a.panelAnim.Peek() == 1 })
 	u.Settle()
 	if !u.Has("scratch-label") {
 		t.Fatal("no scratch label in the header")

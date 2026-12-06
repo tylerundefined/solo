@@ -1,6 +1,6 @@
 // Package orchestrator is the long-running manager the user talks to. It is a Claude session that reads
 // code and may run any shell command, but leaves code changes to workers. It runs the work through Solo's
-// tools: it starts worker threads, follows them, relays their questions, and proposes merges. Live state
+// tools: it makes the board's cards, answers questions about them and steers them when asked. Live state
 // always comes from the tools, so nothing important depends on what is still in its context window.
 package orchestrator
 
@@ -18,7 +18,6 @@ import (
 
 	"github.com/tyler-builds/solo/internal/agent"
 	"github.com/tyler-builds/solo/internal/core"
-	"github.com/tyler-builds/solo/internal/store"
 )
 
 // UpdateDelay batches thread updates that happen close together into one message.
@@ -185,27 +184,10 @@ func (o *Orchestrator) takeHidden() (hidden string, restore func()) {
 	return strings.Join(parts, "\n\n"), restore
 }
 
-// note keeps a note for Solo's next message, and saves it. It starts no turn of its own.
-func (o *Orchestrator) note(n string) {
-	o.mu.Lock()
-	o.notes = append(o.notes, n)
-	o.saveNotesLocked()
-	o.mu.Unlock()
-}
-
 func (o *Orchestrator) saveNotesLocked() {
 	if err := o.c.SetState(notesKey, o.notes); err != nil {
 		o.log.Warn("orchestrator: saving notes", "err", err)
 	}
-}
-
-// queue adds thread updates for Solo, and saves them.
-func (o *Orchestrator) queue(lines ...string) {
-	o.mu.Lock()
-	o.pending = append(o.pending, lines...)
-	o.savePendingLocked()
-	o.mu.Unlock()
-	o.schedule()
 }
 
 func (o *Orchestrator) savePendingLocked() {
@@ -309,301 +291,19 @@ func (o *Orchestrator) openParams() agent.OpenParams {
 	}
 }
 
-// onChange queues an update when a worker reaches a state the orchestrator should hear about.
+// onChange follows Solo's own thread: when it finishes a turn, what waited for it is delivered, and a
+// session grown long starts afresh. Solo hears nothing of the cards: the board shows them, and Solo
+// reads one (get_thread) when the user asks about it.
 func (o *Orchestrator) onChange(ch core.Change) {
-	if ch.Kind == core.ChangeAnswer {
-		o.onAnswer(ch)
+	if ch.Kind != core.ChangeThread || ch.ThreadID != core.OrchestratorID {
 		return
 	}
-	if ch.Kind != core.ChangeThread {
-		return
-	}
-	if ch.ThreadID == core.OrchestratorID {
-		// The orchestrator finished a turn: deliver what waited for it, and start a fresh session if
-		// this one has grown long.
-		if v, ok := o.c.Thread(core.OrchestratorID); ok && !v.InTurn {
-			if limit := o.rotateLimit(); limit > 0 && v.ContextTokens >= limit {
-				go o.rotate(context.Background())
-			}
-			o.schedule()
+	if v, ok := o.c.Thread(core.OrchestratorID); ok && !v.InTurn {
+		if limit := o.rotateLimit(); limit > 0 && v.ContextTokens >= limit {
+			go o.rotate(context.Background())
 		}
-		return
+		o.schedule()
 	}
-	if ch.ScratchSet {
-		o.onScratch(ch)
-		return
-	}
-	if ch.PrevStatus == ch.Status && ch.PREvent == "" {
-		return
-	}
-	v, ok := o.c.Thread(ch.ThreadID)
-	if !ok || v.Kind != store.KindWorker || v.Card != nil { // a board card's lead follows it, not Solo
-		return
-	}
-	var line string
-	var pr *forge.PR
-	basePR := false // the pull request is its base branch's, which it added to
-	base := ""
-	for _, p := range v.Parts {
-		if p.Repo == ch.Repo {
-			pr = p.PR
-			basePR = pr != nil && pr.Head != "" && pr.Head == p.BaseBranch
-			base = p.BaseBranch
-		}
-	}
-	if pr != nil && ch.PREvent != "" && ch.PREvent != core.PRMerged {
-		noun := fmt.Sprintf("%s #%d (%s)", pr.Kind.Noun(), pr.Number, pr.URL)
-		if v.MultiRepo() {
-			noun = fmt.Sprintf("the %s %s #%d (%s)", filepath.Base(ch.Repo), pr.Kind.Noun(), pr.Number, pr.URL)
-		}
-		switch ch.PREvent {
-		case core.PROpened:
-			line = fmt.Sprintf("%s: the user opened %s.", label(v), noun)
-			if pr.AutoMerge {
-				line += " Auto-merge is on, so it merges once its required checks pass."
-			}
-		case core.PRFound:
-			line = fmt.Sprintf("%s: found %s, opened outside Solo (by the thread itself, say). Solo follows it now like one it opened: checks, merge.", label(v), noun)
-			if basePR {
-				line = fmt.Sprintf("%s: its changes are in %s, the branch of open %s, which hasn't merged. Solo follows it now like one it opened (checks, merge, its later commits), and the thread is merged when it merges.", label(v), pr.Head, noun)
-			}
-			if pr.AutoMerge {
-				line += " Auto-merge is on, so it merges once its required checks pass."
-			}
-		case core.PRChecksPassed:
-			line = fmt.Sprintf("%s: checks passed on %s.", label(v), noun)
-			if v.Scratch {
-				line += scratchNote
-			}
-		case core.PRClosed:
-			line = fmt.Sprintf("%s: %s was closed without merging.", label(v), noun)
-		case core.PRChecksFailed:
-			line = fmt.Sprintf("%s: checks failed on %s: %s.", label(v), noun, failedChecks(pr.Failed))
-			if v.Scratch {
-				line += scratchNote
-			} else if o.c.Settings().OnChecksFail == core.ChecksNotify {
-				line += " The user handles failed checks themselves: tell them, and don't ask the thread to fix it."
-			} else {
-				line += " Have the thread fix them with message_thread (it can read the failures with gh pr checks or glab ci view); Solo pushes its new commits to the " + pr.Kind.Noun() + "."
-			}
-		case core.PRConflicts:
-			with, merge := core.ConflictsBase(base, pr)
-			line = fmt.Sprintf("%s: %s has merge conflicts with %s, so it can't merge.", label(v), noun, with)
-			if pr.Checks == forge.ChecksFailing {
-				line += fmt.Sprintf(" Its checks failed too: %s.", failedChecks(pr.Failed))
-			}
-			switch {
-			case v.Scratch:
-				line += scratchNote
-			case o.c.Settings().OnChecksFail == core.ChecksNotify:
-				line += " The user handles it themselves: tell them, and don't ask the thread to resolve it."
-			default:
-				line += fmt.Sprintf(" Have the thread resolve it with message_thread: %s. "+
-					"Tell it not to push or merge the %s itself: Solo pushes its new commits to the %s when its turn ends.",
-					core.ResolveSteps(merge), pr.Kind.Noun(), pr.Kind.Noun())
-			}
-		}
-		o.queue(line)
-		return
-	}
-	if ch.PrevStatus == ch.Status {
-		return
-	}
-	if ch.Status == core.StatusIdle && core.Finished(ch.PrevStatus) && v.DoneAt.IsZero() {
-		// Restored from History: no turn finished. Solo hears of it with its next message, unless it
-		// reopened the thread itself.
-		o.mu.Lock()
-		own := o.reopening[v.ID]
-		o.mu.Unlock()
-		if !own {
-			o.note(fmt.Sprintf("[Solo: the user restored %s from History; it's back in their list, idle.]", label(v)))
-		}
-		return
-	}
-	if o.c.Viewing(v.ID) && o.onOpen(v, ch.Status) {
-		return
-	}
-	switch ch.Status {
-	case core.StatusIdle:
-		line = fmt.Sprintf("%s finished its turn. Summary: %s", label(v), o.clipImages(oneLine(v.Summary), 600))
-		if v.Resolving {
-			line = fmt.Sprintf("%s resolved the conflicts its merge had; Solo is merging it now, so don't propose it again.", label(v))
-		} else if v.Scratch && !v.InPlace {
-			line += scratchNote
-		}
-	case core.StatusBackground:
-		line = fmt.Sprintf("%s ended its turn but isn't finished: it waits on work it runs in the background (%s), "+
-			"and carries on by itself when that ends. Don't review it or propose landing yet; you hear when its next turn finishes. "+
-			"Summary so far: %s", label(v), core.DescribeBackground(v.Background), o.clipImages(oneLine(v.Summary), 400))
-	case core.StatusFailed:
-		line = fmt.Sprintf("%s failed: %s", label(v), clip(oneLine(v.Error), 400))
-	case core.StatusWaiting:
-		line = askingLine(v)
-	case core.StatusInterrupted:
-		line = fmt.Sprintf("%s was interrupted.", label(v))
-	case core.StatusMerged:
-		line = fmt.Sprintf("%s is merged into %s.", label(v), v.BaseBranch)
-		if v.PR != nil {
-			line = fmt.Sprintf("%s: %s #%d merged into %s.", label(v), v.PR.Kind.Noun(), v.PR.Number, v.BaseBranch)
-		} else if v.MultiRepo() {
-			line = fmt.Sprintf("%s: every repository's change has landed.", label(v))
-		}
-	case core.StatusDiscarded:
-		line = fmt.Sprintf("%s was discarded by the user.", label(v))
-	default:
-		return
-	}
-	o.queue(line)
-}
-
-// onOpen handles a turn of a thread the user has open ending (status: what it ended on), reporting
-// whether it did. The user read the reply there themselves, so Solo is spared its recap: a note for its
-// next message says what happened, and starts no turn. Only finished work that still needs a merge card
-// gets a turn, a quiet one (finishedOpen). The rest (the merge after conflicts are resolved, pull
-// requests, merges, discards) goes to Solo as for any thread.
-func (o *Orchestrator) onOpen(v core.ThreadView, status string) bool {
-	switch status {
-	case core.StatusIdle:
-		if v.Resolving {
-			return false
-		}
-		go o.finishedOpen(v) // it reads the branch: not in a Subscribe callback
-	case core.StatusBackground:
-		o.noteOpen(v, fmt.Sprintf("it ended its turn but isn't finished: it waits on work it runs in the background (%s), and carries on by itself when that ends. "+
-			"Nothing is owed yet; you hear when its next turn finishes.]", core.DescribeBackground(v.Background)))
-	case core.StatusFailed:
-		o.noteOpen(v, fmt.Sprintf("it failed: %s. They saw it there; nothing is owed unless they ask.]", clip(oneLine(v.Error), 400)))
-	case core.StatusWaiting:
-		// The thread's panel shows the question, and the user answers it there (or above your composer,
-		// where it moves once they close the thread): relaying it would only repeat it.
-		o.noteOpen(v, "it asked a question, which they can answer there. Don't relay it; you hear when they answer.]")
-	case core.StatusInterrupted:
-		o.noteOpen(v, "it was interrupted. Nothing is owed unless they ask.]")
-	default:
-		return false
-	}
-	return true
-}
-
-// finishedOpen handles a finished turn of a thread the user has open. Work that needs a merge card (it
-// changed files, is in git, isn't scratch, and has no card or open pull request yet) gets a quiet turn:
-// Solo reviews it and proposes the merge, without recapping it. Anything else is a note: there is
-// nothing to land, or the card it has is kept current by the app (repostCards).
-func (o *Orchestrator) finishedOpen(v core.ThreadView) {
-	summary := o.clipImages(oneLine(v.Summary), 600)
-	var why string
-	switch {
-	case v.InPlace:
-		why = "It works in a folder that isn't in git: nothing to land."
-	case v.Scratch:
-		why = "It's a scratch thread: nothing to land."
-	case slices.ContainsFunc(v.Parts, func(p core.PartView) bool { return p.PR != nil && p.PR.State == forge.StateOpen }):
-		why = "Its pull request is open and takes its new commits; its merge card, if it has one, stays."
-	case o.c.HasProposal(v.ID):
-		why = "Its merge card is up: call propose_merge again only if its summary no longer describes the change."
-	default:
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		files, err := o.c.Changes(ctx, v.ID)
-		cancel()
-		if err != nil || len(files) > 0 {
-			o.queue(fmt.Sprintf("%s finished its turn. Summary: %s%s", label(v), summary, openLine))
-			return
-		}
-		why = "It changed no files: nothing to land."
-	}
-	o.noteOpen(v, fmt.Sprintf("it finished its turn, and read its reply there. %s No review or recap is owed unless they ask. Summary: %s]", why, summary))
-}
-
-// openLine ends the update of a finished turn the user read in the thread itself.
-const openLine = " [The user had this thread open and read its reply there: review it as usual and propose_merge if it's right, but don't recap it.]"
-
-// noteOpen keeps a note, for Solo's next message, of what a thread the user has open did: what follows
-// "the user had <thread> open when ". It replaces the thread's earlier such note, so a long exchange in
-// the thread leaves one note, of where it stands.
-func (o *Orchestrator) noteOpen(v core.ThreadView, what string) {
-	prefix := fmt.Sprintf("[Solo: the user had %s open when ", label(v))
-	o.mu.Lock()
-	o.notes = slices.DeleteFunc(o.notes, func(n string) bool { return strings.HasPrefix(n, prefix) })
-	o.notes = append(o.notes, prefix+what)
-	o.saveNotesLocked()
-	o.mu.Unlock()
-}
-
-// scratchNote ends a thread update about a scratch thread (store.Thread.Scratch).
-const scratchNote = " It's a scratch thread: the user doesn't mean to land it, so there is nothing to land. Report what it found or did; don't propose a merge or have it fix checks."
-
-// onScratch notes, for Solo's next message, that the user turned a thread's scratch mode on or
-// off themselves (set_scratch tells Solo when it does). It starts no turn.
-func (o *Orchestrator) onScratch(ch core.Change) {
-	if ch.ScratchBy != core.FromUser {
-		return
-	}
-	v, ok := o.c.Thread(ch.ThreadID)
-	if !ok || v.Kind != store.KindWorker || v.Card != nil { // a board card's lead follows it, not Solo
-		return
-	}
-	n := fmt.Sprintf("[Solo: the user made %s a scratch thread: they don't mean to land it, and its merge card, if it had one, is gone. Report what it finds; don't propose a merge.]", label(v))
-	if !v.Scratch {
-		n = fmt.Sprintf("[Solo: the user made %s a normal thread again, no longer scratch: propose_merge it when its work looks right.]", label(v))
-	}
-	o.note(n)
-}
-
-func askingLine(v core.ThreadView) string {
-	return fmt.Sprintf("%s is asking a question (see get_thread).", label(v))
-}
-
-// onAnswer notes, for Solo's next message, that the user answered or skipped a worker's question
-// themselves (in its card, not through Solo), so Solo doesn't go on thinking the thread waits on them.
-// It starts no turn: the thread carries on, and Solo hears when its turn ends.
-func (o *Orchestrator) onAnswer(ch core.Change) {
-	a := ch.Answer
-	if a == nil || a.From != core.FromUser {
-		return // Solo answered it (answer_question), so it knows
-	}
-	v, ok := o.c.Thread(ch.ThreadID)
-	if !ok || v.Kind != store.KindWorker || v.Card != nil { // a board card's lead follows it, not Solo
-		return
-	}
-	if s := core.SecretOf(a.Questions); s != nil {
-		n := fmt.Sprintf("[Solo: the user saved the secret %s that %s asked for, and the thread carries on.]", s.Name, label(v))
-		if a.Skipped {
-			n = fmt.Sprintf("[Solo: the user declined to give the secret %s that %s asked for; the thread carries on without it.]", s.Name, label(v))
-		}
-		o.dropAsking(v)
-		o.note(n)
-		return
-	}
-	var parts []string
-	for _, q := range a.Questions {
-		part := fmt.Sprintf("%q", clip(oneLine(q.Question), 200))
-		if !a.Skipped {
-			if ans, ok := a.Answers[q.Question]; ok {
-				part += fmt.Sprintf(" → %q", clip(oneLine(ans), 400))
-			} else {
-				part += " → (no answer)"
-			}
-		}
-		parts = append(parts, part)
-	}
-	n := fmt.Sprintf("[Solo: the user answered %s's question themselves, and the thread carries on: %s]", label(v), strings.Join(parts, "; "))
-	if a.Skipped {
-		n = fmt.Sprintf("[Solo: the user skipped %s's question without answering it, so the thread carries on with its own judgment. It asked: %s]", label(v), strings.Join(parts, "; "))
-	}
-	o.dropAsking(v)
-	o.note(n)
-}
-
-// dropAsking takes the update that v is asking a question out of the ones waiting for Solo: Solo hasn't
-// heard the question yet, and the note about its answer says all there is.
-func (o *Orchestrator) dropAsking(v core.ThreadView) {
-	o.mu.Lock()
-	ask := askingLine(v)
-	if i := slices.Index(o.pending, ask); i >= 0 {
-		o.pending = slices.Delete(o.pending, i, i+1)
-		o.savePendingLocked()
-	}
-	o.mu.Unlock()
 }
 
 // busy reports whether thread updates are on their way to Solo: waiting to be sent, or being sent.
@@ -651,9 +351,6 @@ func (o *Orchestrator) deliver() {
 		b.WriteString("- " + l + "\n")
 	}
 	b.WriteString("Tell the user what matters in a sentence or two, and act if your instructions call for it (review finished work, relay or answer questions). If nothing needs saying, reply with just \"(noted)\".")
-	if slices.ContainsFunc(lines, func(l string) bool { return strings.HasSuffix(l, openLine) }) {
-		b.WriteString(" A thread the user had open needs no recap: once its card is up, reply \"(noted)\" unless your review found a problem.")
-	}
 	if todos := o.openTodos(); todos != "" {
 		b.WriteString("\n\nThe user's open todos, to tick off with update_todo any this update finishes (ones with threads tick off when those threads' work lands):\n" + todos)
 	}

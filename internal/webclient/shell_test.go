@@ -145,10 +145,8 @@ func TestPairThenUse(t *testing.T) {
 	} else if d.Name != "Test phone" {
 		t.Errorf("the machine was told %q", d.Name)
 	}
-	u.WaitFor("the machine's UI", func() bool { return u.Has("open-drawer") })
+	u.WaitFor("the machine's UI", func() bool { return u.Has("view-toggle") })
 	// The machine's UI has no control of its own for switching machines.
-	u.Click("open-drawer")
-	u.WaitFor("the drawer", func() bool { return u.Has("drawer-solo") })
 	if u.Has("machine") || hasText(u, "Machine: workstation") {
 		t.Error("the machine's UI has a control for switching machines")
 	}
@@ -163,7 +161,7 @@ func TestPairThenUse(t *testing.T) {
 
 	// Later: the page is opened with no link.
 	_, u2 := m.page(t, st, "")
-	u2.WaitFor("the machine's UI again", func() bool { return u2.Has("open-drawer") })
+	u2.WaitFor("the machine's UI again", func() bool { return u2.Has("view-toggle") })
 	if hasText(u2, "Pair this device?") {
 		t.Error("a paired device was asked to pair")
 	}
@@ -183,14 +181,14 @@ func TestOfflineAndRemoved(t *testing.T) {
 	if _, err := m.remote.Approve(u.Get("digits").Text(), false); err != nil {
 		t.Fatal(err)
 	}
-	u.WaitFor("the machine's UI", func() bool { return u.Has("open-drawer") })
+	u.WaitFor("the machine's UI", func() bool { return u.Has("view-toggle") })
 	if u.Has("link-bar") {
 		t.Error("a connected page shows a connection problem")
 	}
 
 	m.remote.SetEnabled(false)
 	u.WaitFor("the offline line", func() bool { return u.Has("link-bar") && hasText(u, "offline") })
-	if !u.Has("open-drawer") {
+	if !u.Has("view-toggle") {
 		t.Error("the UI went away with the connection")
 	}
 	m.remote.SetEnabled(true)
@@ -263,16 +261,13 @@ func TestShots(t *testing.T) {
 	save(u, "web-digits")
 	u.WaitFor("the request at the machine", func() bool { return len(m.remote.State().Requests) == 1 })
 	m.remote.Approve(u.Get("digits").Text(), false)
-	u.WaitFor("the machine's UI", func() bool { return u.Has("open-drawer") })
+	u.WaitFor("the machine's UI", func() bool { return u.Has("view-toggle") })
 	save(u, "web-main")
-	u.Click("open-drawer")
-	u.WaitFor("the drawer", func() bool { return u.Has("drawer-solo") })
-	save(u, "web-drawer")
 	s.onUI(func() { s.state.screen.Set(screen{kind: screenMachines}) })
 	u.WaitFor("the machines", func() bool { return hasText(u, "Machines") })
 	save(u, "web-machines")
 	u.Click("open-" + m.remote.State().MachineID)
-	u.WaitFor("the machine's UI", func() bool { return u.Has("open-drawer") })
+	u.WaitFor("the machine's UI", func() bool { return u.Has("view-toggle") })
 	m.remote.SetEnabled(false)
 	u.WaitFor("the offline line", func() bool { return u.Has("link-bar") })
 	save(u, "web-offline")
@@ -338,7 +333,7 @@ func TestPairFromTheBareAddress(t *testing.T) {
 	}
 	u.WaitFor("the question whether the machine says paired", func() bool { return u.Has("paired-yes") })
 	u.Click("paired-yes")
-	u.WaitFor("the machine's UI", func() bool { return u.Has("open-drawer") })
+	u.WaitFor("the machine's UI", func() bool { return u.Has("view-toggle") })
 	if st.load(storeMachines) == "" {
 		t.Error("the machine wasn't kept")
 	}

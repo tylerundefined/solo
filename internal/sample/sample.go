@@ -337,6 +337,8 @@ func (b *Backend) SaveFile(context.Context, string, []byte, func(int64)) (string
 func (b *Backend) ImportFile(string) (string, error)                      { return "", errSample }
 func (b *Backend) ReadImage(context.Context, string, int) ([]byte, error) { return nil, errSample }
 func (b *Backend) Interrupt(context.Context, string) error                { return errSample }
+func (b *Backend) ReviewCard(context.Context, string, string) error       { return errSample }
+func (b *Backend) StopCard(context.Context, string) error                 { return errSample }
 func (b *Backend) Answer(string, string, map[string]string) error         { return errSample }
 func (b *Backend) Dismiss(string, string) error                           { return errSample }
 

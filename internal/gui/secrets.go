@@ -131,7 +131,7 @@ func (a *App) secretForm(ctx *ui.Context, threadID, toolUseID string, s agent.Se
 		if s.Replace {
 			what = what.Child(caption(ctx, "One is saved under this name already; this replaces it."))
 		}
-		card := ui.Div().Column().Gap(space3).Padding(cardPad).Radius(radiusL).Background(t.Surface).
+		card := ui.Div().Column().Gap(space3).Padding(cardPad).MarginX(-cardBleed).Radius(radiusL).Background(t.Surface).
 			Border(1, t.Warning.Alpha(0.4)).Role(access.RoleGroup).Label(cmp.Or(title, "Request for a secret")).
 			Child(head).
 			Child(what)

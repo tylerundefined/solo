@@ -32,8 +32,8 @@ func waitingOnBackground(f *fakeBackend) core.ThreadView {
 	panic("no demo thread c3d4e5f6-forms")
 }
 
-// A thread waiting on background work is shown at work, not ready: in the rail's Working group with
-// the background mark, and with what it waits on above its composer. Its header and its merge card
+// A card waiting on background work is shown at work, not ready: in Working, and with what it waits
+// on above its composer. Its header and its merge card
 // agree that it can't land yet, and say why.
 func TestBackgroundWorkIsShownAndBlocksLanding(t *testing.T) {
 	f := demoBackend()
@@ -42,8 +42,9 @@ func TestBackgroundWorkIsShownAndBlocksLanding(t *testing.T) {
 	a.openThread(th.ID, "conversation")
 	u.Frame()
 
-	if !u.Get("rail-working").HasRole(access.RoleButton, th.Title) {
-		t.Fatal("the thread is not in the rail's Working group")
+	box, working := u.Get("card-"+th.ID).Bounds(), u.Get("board-col-working").Bounds()
+	if box.X < working.X || box.X >= working.Right() {
+		t.Fatal("the card is not in Working")
 	}
 	if line := u.Get("background-line").Text(); !strings.Contains(line, "Waiting on background work · 4m 1") ||
 		!strings.Contains(line, "Run benchmarks on the finished branch") {
@@ -213,19 +214,13 @@ func TestSoloStateLineFollowsItsTurn(t *testing.T) {
 	})
 }
 
-// A compact window's bar says the same beside Solo's name, and its chat ends with the line too.
+// A compact window's chat ends with the line too.
 func TestCompactBarShowsSoloWaitingOnBackground(t *testing.T) {
 	f := demoBackend()
 	soloOnBackground(f)
 	_, u := newPhoneUI(t, f)
 	settle(u)
-	if !u.HasName("Solo") {
-		t.Fatal("no Solo in the compact bar")
-	}
 	if !u.Has("solo-state") || !strings.Contains(u.Get("solo-state").Text(), "Waiting on Clean temp folders") {
 		t.Fatal("no state line in Solo's chat in a compact window")
-	}
-	if line := u.Get("solo-bar-state").Text(); !strings.Contains(line, "Waiting on Clean temp folders") || !strings.Contains(line, "· 4m 1") {
-		t.Fatalf("the compact bar reads %q", line)
 	}
 }

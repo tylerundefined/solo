@@ -1,8 +1,9 @@
 # Solo
 
-A desktop app for coding with Claude agents. You talk to one long-running **orchestrator**; it plans the
-work, starts Claude **worker threads** (each in its own git worktree and branch), follows them, relays
-their questions, and proposes merges. You review and merge.
+A desktop app for coding with Claude agents, on one screen: your todos and a chat with **Solo** on the
+left, and a board of **cards** on the right. Solo turns each task you give it into a card: one Claude
+agent in its own git worktree and branch, which you follow on the board and talk to directly. Ask for a
+review when you want one, then land it.
 
 ![Solo](docs/screenshots/dark-main.png)
 

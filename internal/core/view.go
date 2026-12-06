@@ -125,73 +125,94 @@ type ThreadView struct {
 	// sum them up: Changed adds them, the Can flags hold when any part can, and Forge and PR are the
 	// first part's, set only when there is one part.
 	Parts []PartView
-	// Brief is the small model's overview of the thread, for its card (brief.go); nil until one is
-	// written. Now is what it is doing at the moment, in a few words, while a turn runs.
-	Brief *Brief
-	Now   string
-	// Card is the board card the thread is part of: on a builder, its lead and where the card stands;
-	// on a lead, its builder. nil for a thread that isn't on one (card.go).
+	// Card is the board card the thread is: every worker is one, with where it stands; a reviewer
+	// (KindLead) has one naming its card's builder. nil for Solo (card.go).
 	Card *CardState
 }
 
-// CardState is a board card: the user's task, a lead (Solo's model, read-only) that briefs a builder (a
-// worker, on the threads' model) and reviews its work, and the review the user reads. It is kept on
-// the builder; the lead keeps only Builder.
+// CardState is a board card: one task, one builder session (the worker) the user and Solo talk to, its
+// column on the board, and the steps it took. A review (ReviewCard) is a one-shot session of its own
+// whose findings go back to the builder. It is kept on the builder; a reviewer keeps only Builder and
+// Role.
 type CardState struct {
-	Lead     string `json:"lead,omitempty"`     // on the builder: its briefer's thread
-	Reviewer string `json:"reviewer,omitempty"` // on the builder: its reviewer's thread, once it has one
-	Builder  string `json:"builder,omitempty"`  // on a lead: its builder's thread
-	Role     string `json:"role,omitempty"`     // on a lead: CardBriefer or CardReviewer
-	// Brief is the last brief or fix the builder was given, for the reviewer.
-	Brief string `json:"brief,omitempty"`
-	Phase string `json:"phase,omitempty"` // CardPlanning, CardBuilding, …
-	// Rounds is how many times the lead sent the builder back to fix its work since the user last spoke.
-	Rounds int `json:"rounds,omitempty"`
-	// Ask is what the user last asked (the card's text, or their latest reply), with its attachments.
+	// Column is where the card is on the board: CardColWorking, CardColYou, CardColWaiting or
+	// CardColDone. It changes only when the thread does (syncCardLocked), and Moved says when and why.
+	Column string   `json:"column,omitempty"`
+	Moved  CardMove `json:"moved"`
+	// Steps are what the card did, oldest first: the builder's finished todos, the first line of a turn's
+	// report when it kept none, and Solo's own (a review, a stop, a pull request, a merge). Only added to.
+	Steps []CardStep `json:"steps,omitempty"`
+	// Now is the builder's todo in progress while it works ("" otherwise): the card's newest line.
+	Now string `json:"now,omitempty"`
+
+	Reviewer    string `json:"reviewer,omitempty"`    // on the builder: the review running now
+	ReviewModel string `json:"reviewModel,omitempty"` // on the builder: the model it runs on
+	Builder     string `json:"builder,omitempty"`     // on a reviewer: its card's builder
+	Role        string `json:"role,omitempty"`        // on a reviewer: CardReviewer
+
+	// Ask is what the user asked (the card's task), and Replies what they or Solo said to it since,
+	// newest last, for a reviewer.
 	Ask      string    `json:"ask,omitempty"`
 	AskFiles []string  `json:"askFiles,omitempty"`
 	AskAt    time.Time `json:"askAt"`
-	// Picked: Solo picked the card's folders from the user's words (the board's box names none).
-	Picked bool   `json:"picked,omitempty"`
-	Review string `json:"review,omitempty"` // the lead's latest review, for the user
-	// Shots are the screenshots shown with Review: those of Reported when the review was written. They
-	// stay with it while the user's reply is worked on, until the next review replaces both.
+	Replies  []string  `json:"replies,omitempty"`
+	// Picked: Solo picked the card's folders from the task's words.
+	Picked bool `json:"picked,omitempty"`
+	// Shots are the screenshots in the builder's latest report that had any, shown with it.
 	Shots []CardShot `json:"shots,omitempty"`
-	// Reported are the screenshots in the builder's latest report on what the user last asked, which go
-	// with the next review. A report without any keeps those of the one before.
-	Reported []CardShot `json:"reported,omitempty"`
-	Need     string     `json:"need,omitempty"` // what the review needs from the user: BriefNeedReview, …
-	ReviewAt time.Time  `json:"reviewAt"`
-	// Dir, on a builder: the folder its session and its leads' run in, fixed when its worktrees are
-	// first made (pinLayoutLocked). Claude keys a session by its folder, so it never moves, though
-	// add_repo and remove_repo change the card's folders. "" on a card made before it was kept, and on
-	// one in place. On the briefer of a deferred card: its own folder, the card's threadDir when it
-	// was made, where its session runs for the card's whole life (leadParams).
+	// Carry, on a card moved over from the old model (with a briefer and a reviewer): what its fresh
+	// builder session is told before the user's next message, the task and the old builder's last
+	// report. Cleared once sent.
+	Carry string `json:"carry,omitempty"`
+	// Dir: the folder the card's sessions run in, fixed when the card is made (or, on an older card,
+	// when its worktrees were first made: pinLayoutLocked). Claude keys a session by its folder, so it
+	// never moves, though add_repo and remove_repo change the card's folders. Its worktrees are inside
+	// it. "" on a card in place, and on one made before it was kept.
 	Dir string `json:"dir,omitempty"`
-	// Deferred, on a builder: the user named no folder and Solo only guessed the card's repositories
-	// (routeCard), so nothing is made until the briefer has settled them: its worktrees and branch are
-	// made at its first brief (makeWorktrees), which clears this.
-	Deferred bool `json:"deferred,omitempty"`
-	// Folders, on a builder: what add_repo and remove_repo changed since the builder was last briefed,
-	// for its next brief or fix (toBuilder).
+	// Folders: what add_repo and remove_repo changed, for the builder's next message (it calls them
+	// itself, so this is only for changes made outside its turn).
 	Folders string `json:"folders,omitempty"`
-	// Kept, on a builder: the repositories remove_repo took off the card whose branch it kept, as it
-	// had commits; add_repo puts such a one back on that branch.
+	// Kept: the repositories remove_repo took off the card whose branch it kept, as it had commits;
+	// add_repo puts such a one back on that branch.
 	Kept []string `json:"kept,omitempty"`
-	// Conflicts, on a builder: CardConflictsWaiting when its pull request came to conflict while the
-	// card was busy or needed the user, so its builder is asked to resolve them at the next plain review;
-	// CardConflictsResolving while the builder's turn resolves them, so the reviewer hears why it ran.
+	// Conflicts: CardConflictsResolving while the builder's turn resolves its pull request's conflicts.
 	Conflicts string `json:"conflicts,omitempty"`
-	// Waiting, on a builder: its lead's turn ended with work still running in the background, and the
-	// lead waits on it before the card moves on. Cleared when the lead's next turn starts.
-	Waiting bool `json:"waiting,omitempty"`
+
+	// Lead is a card from before (its briefer's thread), moved over on load (migrateCardLocked).
+	Lead string `json:"lead,omitempty"`
+	// Review is the old lead's last review, read once when the card is moved over.
+	Review string `json:"review,omitempty"`
 }
 
-// Where a card stands with its pull request's merge conflicts (CardState.Conflicts).
+// CardMove is the last time a card changed column: why, in a few words, and when.
+type CardMove struct {
+	Why string    `json:"why,omitempty"`
+	At  time.Time `json:"at"`
+}
+
+// CardStep is one thing a card did. By is CardByBuilder or CardBySolo.
+type CardStep struct {
+	Text string    `json:"text"`
+	By   string    `json:"by,omitempty"`
+	At   time.Time `json:"at"`
+}
+
+// Who added a step (CardStep.By).
 const (
-	CardConflictsWaiting   = "waiting"
-	CardConflictsResolving = "resolving"
+	CardByBuilder = "builder"
+	CardBySolo    = "solo"
 )
+
+// Board columns (CardState.Column): whose move it is.
+const (
+	CardColWorking = "working" // an agent's: the builder or a reviewer runs
+	CardColYou     = "you"     // the user's: finished, asking, failed, stopped, or its pull request needs them
+	CardColWaiting = "waiting" // someone else's: an open pull request, until it merges
+	CardColDone    = "done"    // merged, marked done or discarded
+)
+
+// Where a card stands with its pull request's merge conflicts (CardState.Conflicts).
+const CardConflictsResolving = "resolving"
 
 // CardShot is a screenshot a card's builder reported: the attachment and its caption.
 type CardShot struct {
@@ -199,47 +220,11 @@ type CardShot struct {
 	Alt  string `json:"alt,omitempty"`
 }
 
-// The two leads of a card (CardState.Role): the briefer turns the user's first words into the builder's
-// brief; the reviewer reviews the builder's work, and from its first review on, takes the user's
-// replies and the builder's questions too.
-const (
-	CardBriefer  = "briefer"
-	CardReviewer = "reviewer"
-)
+// CardReviewer is a review's role (CardState.Role).
+const CardReviewer = "reviewer"
 
-// Card phases (CardState.Phase).
-const (
-	CardPlanning  = "planning"  // the lead reads the code and writes the builder's brief
-	CardBuilding  = "building"  // the builder works
-	CardReviewing = "reviewing" // the lead reviews the builder's work
-	CardAnswering = "answering" // the lead answers a question the builder asked
-	CardReplying  = "replying"  // the lead reads the user's reply
-	CardReview    = "review"    // the lead's review waits for the user
-)
-
-// CardWorking reports whether a card's agents are at work, its review not yet written.
-func (c *CardState) CardWorking() bool { return c != nil && c.Phase != "" && c.Phase != CardReview }
-
-// Brief is a high-level overview of a worker thread that a small model writes from its activity, never
-// the agent's own words: what its current or last turn did, where the whole task stands, and, once a
-// turn is over, what the thread needs.
-type Brief struct {
-	// Turn is what the running turn has done so far, or what the last one did: a few short lines.
-	Turn string `json:"turn,omitempty"`
-	// Overall is where the whole task stands, in a sentence or two; written when a turn ends.
-	Overall string `json:"overall,omitempty"`
-	// Need is what the thread needs once its turn is over: BriefNeedInput, BriefNeedReview or
-	// BriefNeedBlocked. "" while a turn runs, or before the first turn ends.
-	Need string    `json:"need,omitempty"`
-	At   time.Time `json:"at"`
-}
-
-// What a thread whose turn is over needs (Brief.Need).
-const (
-	BriefNeedInput   = "input"   // it asked the user something, or waits on a decision
-	BriefNeedReview  = "review"  // it did what was asked; its work waits to be looked at
-	BriefNeedBlocked = "blocked" // it couldn't go on: an error, missing access, a failing step
-)
+// Working reports whether the card is in Working.
+func (c *CardState) Working() bool { return c != nil && c.Column == CardColWorking }
 
 // WorkerSpec describes a new worker thread.
 type WorkerSpec struct {
@@ -409,8 +394,8 @@ type Change struct {
 	// (Core.SetScratch), by ScratchBy: FromUser or FromOrchestrator.
 	ScratchSet bool
 	ScratchBy  string
-	// CardReady: for ChangeThread, a board card's lead wrote a review for the user.
-	CardReady bool
+	// CardTo: for ChangeThread, the card moved to this column (CardColYou, …) with this change.
+	CardTo string
 }
 
 // Answered is a question a thread asked and what became of it.
@@ -521,18 +506,13 @@ type Settings struct {
 	// BoardCollapsed are the board cards the user collapsed to one line, by thread ID. A card stays
 	// collapsed as it moves between columns.
 	BoardCollapsed []string `json:"boardCollapsed,omitempty"`
-	// A board card's leads (card.go): the briefer that reads the code and briefs the builder, and the
-	// reviewer that reviews its work. An empty model is Solo's (with Solo's effort when the effort is
-	// empty too).
-	CardBriefModel   string `json:"cardBriefModel,omitempty"`
-	CardBriefEffort  string `json:"cardBriefEffort,omitempty"`
+	// CardReviewModel and CardReviewEffort are what a card's review (ReviewCard) runs on; an empty model is
+	// Solo's (with Solo's effort when the effort is empty too). CardReviewPrompt replaces the reviewer's
+	// prompt (DefaultCardReviewerPrompt); empty keeps the default.
 	CardReviewModel  string `json:"cardReviewModel,omitempty"`
 	CardReviewEffort string `json:"cardReviewEffort,omitempty"`
-	// CardBriefPrompt and CardReviewPrompt replace the leads' prompts (DefaultCardBrieferPrompt,
-	// DefaultCardReviewerPrompt); empty keeps the default. The blocks Solo acts on are always added.
-	CardBriefPrompt  string `json:"cardBriefPrompt,omitempty"`
 	CardReviewPrompt string `json:"cardReviewPrompt,omitempty"`
-	// SummaryModel writes the threads' briefs (Brief); NoSummaries turns them off.
+	// SummaryModel names cards and picks their folders (summarize.go, route.go); NoSummaries turns it off.
 	SummaryModel string `json:"summaryModel,omitempty"`
 	NoSummaries  bool   `json:"noSummaries,omitempty"`
 	// NamingModel and NamingEffort name branches (see BranchRules).
@@ -588,12 +568,9 @@ const (
 	ChecksNotify = "notify" // the thread shows the failure and waits for the user
 )
 
-// CardModel is the model and effort of a board card's lead in the role (CardBriefer or CardReviewer).
+// CardModel is the model and effort a card's review runs on (role CardReviewer).
 func (s Settings) CardModel(role string) (model, effort string) {
-	model, effort = s.CardBriefModel, s.CardBriefEffort
-	if role == CardReviewer {
-		model, effort = s.CardReviewModel, s.CardReviewEffort
-	}
+	model, effort = s.CardReviewModel, s.CardReviewEffort
 	if model == "" {
 		return s.OrchestratorModel, cmpOr(effort, s.OrchestratorEffort)
 	}

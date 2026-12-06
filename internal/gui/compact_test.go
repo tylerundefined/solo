@@ -30,43 +30,31 @@ func newPhoneUIWith(t *testing.T, f *fakeBackend, setup func(*App)) (*App, *uite
 	return a, u
 }
 
-// A compact window shows one conversation, Solo's or the open thread's, and keeps the threads in a
-// drawer, which closes when a thread is picked from it.
-func TestCompactWindowShowsOneConversation(t *testing.T) {
+// A compact window shows one thing: Solo's chat, the board (the bar's switch picks), or the open card,
+// which fills the window.
+func TestCompactWindowShowsOneThing(t *testing.T) {
 	const thread = "c3d4e5f6-forms"
 	a, u := newPhoneUI(t, demoBackend())
-	if !u.Has("orch-draft-area") || u.Has("rail-filter") {
-		t.Fatalf("a compact window opens on Solo's conversation alone: composer %v, rail %v",
-			u.Has("orch-draft-area"), u.Has("rail-filter"))
+	if !u.Has("orch-draft-area") || u.Has("board-col-working") {
+		t.Fatalf("a compact window opens on Solo's chat alone: composer %v, board %v",
+			u.Has("orch-draft-area"), u.Has("board-col-working"))
 	}
-	u.Click("open-drawer")
+	a.compactBoard.Set(true)
 	u.Settle()
-	if !a.drawer.Peek() || !u.Has("rail-filter") || !u.Has("card-"+thread) {
-		t.Fatalf("the drawer lists the threads: open %v, rail %v, the thread's row %v",
-			a.drawer.Peek(), u.Has("rail-filter"), u.Has("card-"+thread))
+	if u.Has("orch-draft-area") || !u.Has("board-col-working") || !u.Has("card-"+thread) {
+		t.Fatalf("the switch shows the board: composer %v, board %v", u.Has("orch-draft-area"), u.Has("board-col-working"))
 	}
 	u.Click("card-" + thread)
 	u.Settle()
-	if a.drawer.Peek() || !u.Has("thread-panel-"+thread) || u.Has("rail-filter") || u.Has("orch-draft-area") {
-		t.Fatalf("a thread picked in the drawer fills the window: drawer %v, panel %v, rail %v, Solo's composer %v",
-			a.drawer.Peek(), u.Has("thread-panel-"+thread), u.Has("rail-filter"), u.Has("orch-draft-area"))
+	if !u.Has("thread-panel-"+thread) || u.Has("board-col-working") || u.Has("orch-draft-area") {
+		t.Fatalf("a card fills the window: panel %v, board %v, Solo's composer %v",
+			u.Has("thread-panel-"+thread), u.Has("board-col-working"), u.Has("orch-draft-area"))
 	}
-	// Closing the thread shows Solo again at once, without the desktop's slide.
+	// Closing the card shows the board again at once.
 	u.Click("thread-close")
 	u.Frame()
-	if a.openID.Peek() != "" || u.Has("thread-panel-"+thread) || !u.Has("orch-draft-area") {
-		t.Fatalf("Close left the thread %q: panel %v, Solo's composer %v", a.openID.Peek(), u.Has("thread-panel-"+thread), u.Has("orch-draft-area"))
-	}
-	// The drawer's Solo row closes an open thread too.
-	a.openThread(thread, "conversation")
-	u.Settle()
-	u.Click("open-drawer")
-	u.Settle()
-	u.Click("drawer-solo")
-	u.Settle()
-	if a.openID.Peek() != "" || a.drawer.Peek() || !u.Has("orch-draft-area") {
-		t.Fatalf("the drawer's Solo row shows Solo's conversation: thread %q, drawer %v, composer %v",
-			a.openID.Peek(), a.drawer.Peek(), u.Has("orch-draft-area"))
+	if a.openID.Peek() != "" || u.Has("thread-panel-"+thread) || !u.Has("board-col-working") {
+		t.Fatalf("Close left the card %q: panel %v, board %v", a.openID.Peek(), u.Has("thread-panel-"+thread), u.Has("board-col-working"))
 	}
 }
 
@@ -89,18 +77,18 @@ func TestTouchEnterMakesANewLine(t *testing.T) {
 	}
 }
 
-// A window with room shows the rail, Solo's conversation and the open thread side by side, without
-// the compact window's drawer.
+// A window with room shows Solo's chat and the board side by side, and a card opens over the board,
+// without the compact window's switch.
 func TestWideWindowShowsThePanesTogether(t *testing.T) {
 	const thread = "c3d4e5f6-forms"
 	a, u := newUI(t, demoBackend())
 	a.openThread(thread, "conversation")
 	u.Settle()
-	if !u.Has("orch-draft-area") || !u.Has("rail-filter") || !u.Has("thread-panel-"+thread) {
-		t.Fatalf("a wide window shows all three: composer %v, rail %v, panel %v",
-			u.Has("orch-draft-area"), u.Has("rail-filter"), u.Has("thread-panel-"+thread))
+	if !u.Has("orch-draft-area") || !u.Has("board-col-working") || !u.Has("thread-panel-"+thread) {
+		t.Fatalf("a wide window shows them together: composer %v, board %v, card %v",
+			u.Has("orch-draft-area"), u.Has("board-col-working"), u.Has("thread-panel-"+thread))
 	}
-	if u.Has("open-drawer") || u.Has("thread-close") {
-		t.Error("a wide window shows the compact window's drawer button or its Close")
+	if u.Has("view-toggle") || u.Has("thread-close") {
+		t.Error("a wide window shows the compact window's switch or its Close")
 	}
 }

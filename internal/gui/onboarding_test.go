@@ -637,10 +637,11 @@ func TestSetupModels(t *testing.T) {
 	a.openSettings("models")
 	u.Frame()
 	u.WaitForQueries()
-	if got := u.ByRole(access.RoleComboBox, "Threads model").Value(); got != "Haiku 5.5" {
-		t.Errorf("Settings shows the threads' model as %q", got)
+	if got := u.ByRole(access.RoleComboBox, "Builders model").Value(); got != "Haiku 5.5" {
+		t.Errorf("Settings shows the builders' model as %q", got)
 	}
-	if got := u.ByRole(access.RoleComboBox, "Solo effort").Value(); got != "High" {
+	// High, chosen by name, is also Sonnet 4.6's default, which the picker marks.
+	if got := u.ByRole(access.RoleComboBox, "Solo effort").Value(); got != "High (Default)" {
 		t.Errorf("Settings shows Solo's effort as %q", got)
 	}
 }

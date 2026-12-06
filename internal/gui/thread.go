@@ -330,7 +330,7 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 			Child(ui.IconButton(icons.SquareTerminal).Ghost().Small().Label("Open terminal").Tooltip("Open terminal").
 				OnClick(func() { a.openTerminal(dir) }))
 	}
-	var land []ui.Element
+	land := a.cardActions(ctx, th) // Review, or Stop while it works
 	if pr := a.prLink(ctx, th); pr != nil {
 		land = append(land, pr)
 	}
@@ -353,7 +353,7 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 			ui.IconButton(icons.Ellipsis).Ghost().Small().Label("More actions").Tooltip("More"),
 			func() []ui.MenuItem {
 				var items []ui.MenuItem
-				if th.CanInterrupt {
+				if th.CanInterrupt && !isCard(th) {
 					label := "Stop"
 					if !th.InTurn {
 						label = "Stop background work"
@@ -389,7 +389,7 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 			}))
 	}
 	if !compact {
-		tools = tools.Child(ui.IconButton(icons.X).Ghost().Small().Label("Close thread").Tooltip("Close").
+		tools = tools.Child(ui.IconButton(icons.X).Ghost().Small().Label("Close card").Tooltip("Close (Esc)").
 			OnClick(a.closeThread))
 	}
 
@@ -400,11 +400,11 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 	if th.MultiRepo() {
 		meta = meta.Gap(space1 + 2).Children(a.repoChips(ctx, th)...)
 	} else {
-		repo := ui.Div().Child(ui.Text(filepath.Base(th.RepoPath)).FontSize(12).Medium().TextColor(t.TextMuted).NoWrap())
+		// Where it works, quietly: the repository, and its branch with where it goes.
+		meta = meta.Child(metaItem(ctx, icons.Folder, filepath.Base(th.RepoPath), th.RepoPath))
 		if th.Branch != "" {
-			repo = repo.Tooltip(branchLabel(th) + " → " + th.BaseBranch)
+			meta = meta.Child(metaItem(ctx, icons.GitBranch, branchLabel(th), th.Branch+" → "+th.BaseBranch))
 		}
-		meta = meta.Child(repo)
 		if th.InPlace {
 			meta = meta.Child(ui.Div().Tooltip("This folder isn't in git, or has no commits yet, so the thread edits it directly: no separate copy, diff or merge. Settings › General can put a folder in git, and a first commit gives each thread its own copy.").
 				Child(subtle(ctx, "not in git")))
@@ -427,13 +427,13 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 		if len(land) > 0 {
 			meta = meta.Child(ui.Div().Row().Align(ui.Center).Justify(ui.End).Gap(space1).Grow(1).Children(land...))
 		}
-		header = ui.Div().Column().Gap(space1).PaddingLeft(space4).PaddingRight(space2).PaddingY(space3).Shrink(0).
+		header = ui.Div().Column().Gap(space1).PaddingLeft(space4).PaddingRight(space2).PaddingTop(space2).PaddingBottom(space1 + 2).Shrink(0).
 			Child(ui.Div().Row().Align(ui.Center).Gap(space2).MinWidth(ui.Px(0)).
-				Child(statusMark(ctx, shownStatus(th)).Tooltip(statusLabel(th))).
-				Child(ui.Div().Grow(1).MinWidth(ui.Px(0)).Tooltip(th.Title).ContextMenu(func() []ui.MenuItem { return a.folderMenu(th) }).
-					Child(ui.Text(th.Title).FontSize(14).Semibold().Truncate())).
-				Child(tools)).
-			Child(ui.Div().PaddingLeft(space5 + 2).Child(meta))
+										Child(statusMark(ctx, shownStatus(th)).Tooltip(statusLabel(th))).
+										Child(ui.Div().Grow(1).MinWidth(ui.Px(0)).Tooltip(th.Title).ContextMenu(func() []ui.MenuItem { return a.folderMenu(th) }).
+											Child(ui.Text(th.Title).FontSize(15).Semibold().Truncate())).
+										Child(tools)).
+			Child(ui.Div().PaddingRight(space2).Child(meta)) // as far in from the left as the buttons are from the right
 	}
 	changesLabel := "Changes"
 	if n := len(res.Data.files); n > 0 {
@@ -460,7 +460,7 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 		items := a.itemsOf(id).Get()
 		content = ui.Div().Column().Grow(1).MinHeight(ui.Px(0)).
 			Child(a.transcript(th, items, "thread-"+id)).
-			Child(ui.Div().Column().Gap(space2).PaddingX(space4).PaddingBottom(space4).Shrink(0).
+			Child(ui.Div().Column().Gap(space2).PaddingX(composerInset).PaddingBottom(composerInset).Shrink(0).
 				Child(a.workingLine(ctx, th)).
 				Child(a.composerFor(ctx, th)))
 	}
@@ -614,9 +614,9 @@ func (a *App) composerFor(ctx *ui.Context, th core.ThreadView) ui.Element {
 	}
 	id := th.ID
 	// A message to a thread that is done reopens it (core.Send).
-	placeholder := "Message this thread…"
+	placeholder := "Message…"
 	if th.IsWorker && (core.Finished(th.Status) || !th.DoneAt.IsZero()) {
-		placeholder = "Message this thread to reopen it…"
+		placeholder = "Message to reopen it…"
 	}
 	return a.composer(ctx, th, "draft-"+id, "thread-"+id, placeholder, func(text string, images []string) error {
 		return a.b.Send(context.Background(), id, text, images...)
@@ -1138,3 +1138,15 @@ func counts(ctx *ui.Context, added, removed int, size float32) ui.Element {
 	}
 	return row
 }
+
+// metaItem is one fact of where a thread works, in its header: a small icon and a muted word, with
+// the whole of it in a tooltip.
+func metaItem(ctx *ui.Context, icon *icons.Icon, text, tip string) ui.Element {
+	t := ctx.Theme()
+	return ui.Div().Row().Align(ui.Center).Gap(4).Shrink(1).MinWidth(ui.Px(0)).Tooltip(tip).
+		Child(ui.Icon(icon).Size(12).Color(t.TextSubtle)).
+		Child(ui.Text(text).FontSize(12).TextColor(t.TextMuted).NoWrap().Truncate().MinWidth(ui.Px(0)))
+}
+
+// openURL opens a pull request's page in the browser; tests replace it to see what was opened.
+var openURL = func(ctx *ui.Context, url string) error { return ctx.OpenURL(url) }
