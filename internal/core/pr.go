@@ -949,15 +949,15 @@ func (c *Core) applyPR(id, repo string, pr forge.PR, event string) {
 	}
 	c.proposalChecks(id, event)
 	c.notify(Change{Kind: ChangeThread, ThreadID: id, PrevStatus: status, Status: status, PREvent: event, Repo: repo})
-	if event == PRConflicts {
-		c.cardConflicts(id) // Solo doesn't follow cards: a card's builder is told by Go
+	if event == PRConflicts || event == PRChecksFailed {
+		c.cardPRTrouble(id) // Solo doesn't follow cards: a card's builder is told by Go
 	}
 	if conflicts {
 		// A pull request opened or found already conflicting: the next read sees no change, so it is
 		// said now, after the opening.
 		conflictsNotice()
 		c.notify(Change{Kind: ChangeThread, ThreadID: id, PrevStatus: status, Status: status, PREvent: PRConflicts, Repo: repo})
-		c.cardConflicts(id)
+		c.cardPRTrouble(id)
 	}
 	if event == PRMerged {
 		c.finishIfLanded(id)

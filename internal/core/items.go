@@ -18,6 +18,7 @@ const (
 	ItemQuestion  = "question"  // QuestionData; Ref is the tool_use id
 	ItemTurn      = "turn"      // TurnData: the end of a turn
 	ItemNotice    = "notice"    // NoticeData: app messages (worktree created, merged, errors)
+	ItemReview    = "review"    // ReviewData: a code review of a card's work, sent to its builder
 )
 
 // Item is one transcript entry. Data holds the kind's payload; decode it with the matching type.
@@ -123,6 +124,33 @@ type TurnData struct {
 	DurationMs int     `json:"durationMs,omitempty"`
 	CostUSD    float64 `json:"costUsd,omitempty"` // running total for the session's process
 }
+
+// ReviewData is a code review of a card's work (ReviewCard): what the reviewer saw and found. Its
+// findings go to the builder as the message that follows it.
+type ReviewData struct {
+	Model    string          `json:"model"`
+	Saw      []string        `json:"saw,omitempty"` // what it was given: the task, the diff, the last report
+	Findings []ReviewFinding `json:"findings,omitempty"`
+	// Summary is the reviewer's own word on the work, as it ended its review.
+	Summary string `json:"summary,omitempty"`
+	// Error says why the review couldn't be done; nothing is sent to the builder then.
+	Error string `json:"error,omitempty"`
+}
+
+// ReviewFinding is one thing a review found. Severity is ReviewMust, ReviewShould or ReviewNit.
+type ReviewFinding struct {
+	Severity string `json:"severity"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Text     string `json:"text"`
+}
+
+// Review finding severities.
+const (
+	ReviewMust   = "must"
+	ReviewShould = "should"
+	ReviewNit    = "nit"
+)
 
 type NoticeData struct {
 	Level string `json:"level"` // info, warning, error

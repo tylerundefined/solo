@@ -64,6 +64,11 @@ type Backend interface {
 	// comes scaled down to it.
 	ReadImage(ctx context.Context, ref string, maxSide int) ([]byte, error)
 	Interrupt(ctx context.Context, threadID string) error
+	// ReviewCard has a fresh session review a card's work on model (empty: the reviewer model in
+	// Settings), and sends its findings to the card's builder (see core.Core.ReviewCard).
+	ReviewCard(ctx context.Context, threadID, model string) error
+	// StopCard stops whatever works on a card: a review, and its builder (see core.Core.StopCard).
+	StopCard(ctx context.Context, threadID string) error
 	Answer(threadID, toolUseID string, answers map[string]string) error
 	Dismiss(threadID, toolUseID string) error
 

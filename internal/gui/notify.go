@@ -17,60 +17,34 @@ type Notification struct {
 	Title, Body, Thread string
 }
 
-// notifyChange decides whether a change is worth a desktop notification: a thread asking a question,
-// failing, finishing, or its pull request's checks failing or merging, and Solo replying. It only
-// notifies while Solo's window isn't in front, and not when Settings turns notifications off.
+// notifyChange decides whether a change is worth a desktop notification: a card coming to the user's
+// turn (it asks, failed, finished, or its pull request needs them), a pull request merging, and Solo
+// replying. It only notifies while Solo's window isn't in front, and not when Settings turns
+// notifications off.
 func (a *App) notifyChange(ch core.Change) {
 	if a.Notify == nil || ch.Kind != core.ChangeThread {
 		return
 	}
-	if ch.PrevStatus == ch.Status && ch.PREvent == "" && !ch.CardReady {
+	if ch.PrevStatus == ch.Status && ch.PREvent == "" && ch.CardTo == "" {
 		return
 	}
 	v, ok := a.b.Thread(ch.ThreadID)
-	if !ok || a.b.Settings().NoNotifications {
+	if !ok || a.b.Settings().NoNotifications || v.Kind == store.KindLead {
 		return
 	}
 	var n *Notification
-	if v.Kind == store.KindLead {
-		return // its card says what it did
-	}
-	card := v.Card != nil && v.Card.Lead != ""
 	switch {
-	case card && ch.CardReady:
-		body := firstLine(stripMarkdown(v.Card.Review))
-		n = &Notification{Title: fmt.Sprintf("“%s” is ready for you.", v.Title), Body: body, Thread: v.ID}
-	case card && ch.PREvent == "":
-		// The lead answers the builder's questions and reviews its work first; the user hears when
-		// there is a review.
 	case !v.IsWorker:
 		if ch.PrevStatus == core.StatusRunning && ch.Status == core.StatusIdle {
-			if body := a.lastReply(); body != "" && !core.IsNoted(body) { // not its nod to a thread update
+			if body := a.lastReply(); body != "" && !core.IsNoted(body) {
 				n = &Notification{Title: "Solo replied.", Body: body, Thread: ""}
 			}
 		}
-	case ch.PREvent == core.PRChecksFailed && !v.Scratch: // a scratch thread isn't meant to land
-		n = &Notification{Title: fmt.Sprintf("Checks failed on “%s”.", v.Title), Body: prBody(v, ch.Repo), Thread: v.ID}
-	case ch.PREvent == core.PRConflicts && !v.Scratch:
-		n = &Notification{Title: fmt.Sprintf("“%s” has merge conflicts.", v.Title), Body: conflictsBody(v, ch.Repo), Thread: v.ID}
 	case ch.PREvent == core.PRMerged:
 		n = &Notification{Title: fmt.Sprintf("“%s” merged.", v.Title), Body: prBody(v, ch.Repo), Thread: v.ID}
-	case ch.Status == core.StatusWaiting && ch.PrevStatus != core.StatusWaiting:
-		title, body := fmt.Sprintf("“%s” has a question.", v.Title), "It's waiting for your answer."
-		if qs := a.b.PendingQuestions(v.ID); len(qs) > 0 && len(qs[0].Questions) > 0 {
-			body = qs[0].Questions[0].Question
-			if s := qs[0].Secret(); s != nil {
-				title, body = fmt.Sprintf("“%s” asks for a secret: %s", v.Title, s.Name), "Enter it in Solo."
-				if r := secretReason(*s); r != "" {
-					body = r
-				}
-			}
-		}
-		n = &Notification{Title: title, Body: body, Thread: v.ID}
-	case ch.Status == core.StatusFailed && ch.PrevStatus != core.StatusFailed:
-		n = &Notification{Title: fmt.Sprintf("“%s” failed.", v.Title), Body: firstLine(v.Error), Thread: v.ID}
-	case ch.Status == core.StatusIdle && ch.PrevStatus == core.StatusRunning:
-		n = &Notification{Title: fmt.Sprintf("“%s” finished.", v.Title), Body: firstLine(stripMarkdown(v.Summary)), Thread: v.ID}
+	case ch.CardTo == core.CardColYou && v.Card != nil:
+		// A card that comes to the user's turn: it is theirs to look at.
+		n = a.yourTurn(v, ch.Repo)
 	}
 	if n == nil {
 		return
@@ -81,6 +55,43 @@ func (a *App) notifyChange(ch core.Change) {
 		}
 		a.Notify(*n)
 	})
+}
+
+// yourTurn is the notification of a card that came to the user's turn, saying why.
+func (a *App) yourTurn(v core.ThreadView, repo string) *Notification {
+	switch v.Card.Moved.Why {
+	case "Asked a question":
+		title, body := fmt.Sprintf("“%s” has a question.", v.Title), "It's waiting for your answer."
+		if qs := a.b.PendingQuestions(v.ID); len(qs) > 0 && len(qs[0].Questions) > 0 {
+			body = qs[0].Questions[0].Question
+			if s := qs[0].Secret(); s != nil {
+				title, body = fmt.Sprintf("“%s” asks for a secret: %s", v.Title, s.Name), "Enter it in Solo."
+				if r := secretReason(*s); r != "" {
+					body = r
+				}
+			}
+		}
+		return &Notification{Title: title, Body: body, Thread: v.ID}
+	case "Failed":
+		return &Notification{Title: fmt.Sprintf("“%s” failed.", v.Title), Body: firstLine(v.Error), Thread: v.ID}
+	case "Checks failed":
+		if v.Scratch {
+			return nil // a scratch card isn't meant to land
+		}
+		return &Notification{Title: fmt.Sprintf("Checks failed on “%s”.", v.Title), Body: prBody(v, repo), Thread: v.ID}
+	case "Pull request conflicts":
+		if v.Scratch {
+			return nil
+		}
+		return &Notification{Title: fmt.Sprintf("“%s” has merge conflicts.", v.Title), Body: conflictsBody(v, repo), Thread: v.ID}
+	case "Stopped":
+		return nil // the user stopped it
+	}
+	body := firstLine(stripMarkdown(v.Summary))
+	if n := len(v.Card.Steps); n > 0 {
+		body = v.Card.Steps[n-1].Text
+	}
+	return &Notification{Title: fmt.Sprintf("“%s” is ready for you.", v.Title), Body: body, Thread: v.ID}
 }
 
 // focusWatch follows the window's focus (reading it re-runs this when it changes) and draws nothing.

@@ -2,14 +2,14 @@
 
 package core
 
-// A card's folders after it started. Its leads add a repository the task turns out to need (add_repo)
-// or take off one it doesn't (remove_repo); the builder works in the added ones on the card's branch,
-// and hears of the change with its next instructions (CardState.Folders, toBuilder).
+// A card's folders after it started. Its builder adds a repository the task turns out to need (add_repo)
+// or takes off one it doesn't (remove_repo), and works in the added ones on the card's branch.
 //
 // Claude keys a session by its folder, so the card's sessions never move: the folder they run in
-// (CardState.Dir) and each part's worktree (Part.Home) are fixed when the card's worktrees are first
-// made (pinLayoutLocked). A card that started with one repository keeps it where it was, and the
-// repositories added to it go in its threadDir, outside the session's folder (outsideDirs).
+// (CardState.Dir) is fixed when the card is made, and its worktrees are inside it, so any of them can
+// go. A card from before keeps the layout it had (pinLayoutLocked): one that started with one
+// repository keeps it where it was, and the repositories added to it go in its threadDir, outside the
+// session's folder (outsideDirs).
 
 import (
 	"context"
@@ -23,11 +23,9 @@ import (
 
 	"github.com/tyler-builds/solo/internal/agent"
 	"github.com/tyler-builds/solo/internal/git"
-	"github.com/tyler-builds/solo/internal/store"
 )
 
-// The card tools that change a card's folders. Unlike the others, they take effect at once and don't
-// end the lead's turn.
+// The card tools that change a card's folders, as the builder sees them (mcp__solo__<name>).
 const (
 	toolAddRepo    = "add_repo"
 	toolRemoveRepo = "remove_repo"
@@ -42,16 +40,15 @@ func folderTools() []agent.ToolSpec {
 	}
 	return []agent.ToolSpec{
 		{Name: toolAddRepo,
-			Description: "Add a repository to this card when the task needs one it doesn't have. Before the builder's first brief, it only joins the card's list: its worktree is made, with the others', when you call brief_builder. After that, Solo makes a git worktree of it at once, on the card's branch, from the latest commit of its default branch, and tells you its path; the builder hears of it with its next instructions. Either way, say in the builder's instructions what to do there. It takes effect at once and doesn't end your turn.",
+			Description: "Add a repository Solo knows to this card when the task needs one it doesn't have. Solo makes a git worktree of it at once, on the card's branch, from the latest commit of its default branch, and tells you its path. It takes effect at once.",
 			InputSchema: repo("The repository's folder name or path, as Solo knows it.")},
 		{Name: toolRemoveRepo,
-			Description: "Take a repository off this card when the task doesn't need it. Before the builder's first brief, it only leaves the card's list, and any of them can, Solo's guess too, as long as one stays: add the right one first. After that, Solo removes its worktree; its branch goes too, unless it has commits, which keeps it, and the folder the card's sessions run in, a repository with an open pull request and the card's only repository stay, and nothing is removed while the builder works. It takes effect at once and doesn't end your turn.",
+			Description: "Take a repository off this card when the task doesn't need it, Solo's wrong guess say. Solo commits any uncommitted edits in it and removes its worktree; its branch goes too, unless it has commits, which keeps it. A repository with an open pull request and the card's only one stay: add the right one first. It takes effect at once.",
 			InputSchema: repo("The repository's folder name or path, one of the card's.")},
 	}
 }
 
-// folderTool serves a lead's add_repo or remove_repo at once: unlike the other card tools, it isn't
-// queued for the end of the turn, and doesn't count as the turn's call.
+// folderTool serves a builder's add_repo or remove_repo.
 func (c *Core) folderTool(t *thread, name string, args json.RawMessage) (string, bool) {
 	var in struct {
 		Repo string `json:"repo"`
@@ -64,8 +61,8 @@ func (c *Core) folderTool(t *thread, name string, args json.RawMessage) (string,
 	}
 	c.mu.Lock()
 	id := ""
-	if b, _, cs := c.cardOfLocked(t.row.ID); b != nil && cs != nil && t.row.Kind == store.KindLead {
-		id = b.row.ID
+	if t.isCardBuilder() && t.card() != nil {
+		id = t.row.ID
 	}
 	c.mu.Unlock()
 	if id == "" {
@@ -86,7 +83,7 @@ func (c *Core) folderTool(t *thread, name string, args json.RawMessage) (string,
 			return "Not removed: " + err.Error(), true
 		}
 	}
-	return text + " This doesn't end your turn.", false
+	return text, false
 }
 
 // cardFolderCheckLocked says why a card's folders can't change now, or nil. Call with c.mu held.
@@ -103,7 +100,7 @@ func cardFolderCheckLocked(b *thread) error {
 	return nil
 }
 
-// knownRepos lists the repositories Solo knows, for a lead that named one it doesn't.
+// knownRepos lists the repositories Solo knows, for a builder that named one it doesn't.
 func (c *Core) knownRepos() string {
 	repos := c.RepoPaths()
 	if len(repos) == 0 {
@@ -113,17 +110,17 @@ func (c *Core) knownRepos() string {
 }
 
 // addCardPart adds a repository to a card (by its builder): a worktree of it on the card's branch, from
-// the latest commit of its default branch. It returns what the lead is told.
+// the latest commit of its default branch. It returns what the builder is told.
 func (c *Core) addCardPart(ctx context.Context, builderID, name string) (string, error) {
 	repo, err := c.ResolveRepo(name)
 	if err != nil {
 		if dir, ok := c.ResolvePlain(name); ok {
-			return "", fmt.Errorf("%w. Ask the user (report with need \"input\") if the task can't do without it", aloneErr(dir))
+			return "", fmt.Errorf("%w. Ask the user if the task can't do without it", aloneErr(dir))
 		}
 		return "", fmt.Errorf("%w. The repositories Solo knows: %s", err, c.knownRepos())
 	}
 	if !git.HasCommits(ctx, repo) {
-		return "", fmt.Errorf("%w. Ask the user (report with need \"input\") if the task can't do without it", aloneErr(repo))
+		return "", fmt.Errorf("%w. Ask the user if the task can't do without it", aloneErr(repo))
 	}
 
 	c.mu.Lock()
@@ -140,11 +137,6 @@ func (c *Core) addCardPart(ctx context.Context, builderID, name string) (string,
 			}
 			return "", fmt.Errorf("%s is already on the card, at %s", repo, p.Worktree)
 		}
-	}
-	if cs := b.card(); cs.Deferred {
-		// Nothing is made before the first brief: the list changes, and makeWorktrees makes them all.
-		b.parts = append(b.parts, &part{Part: Part{Repo: repo}, changed: -1})
-		return c.deferredChangeLocked(b, fmt.Sprintf("Added %s to the card. Its worktree is made, with the others', when you brief the builder.", repo))
 	}
 	if b.parts[0].Worktree == "" {
 		// Its worktrees aren't made yet: startWorker makes this one with the others. Once it has begun
@@ -183,7 +175,7 @@ func (c *Core) addCardPart(ctx context.Context, builderID, name string) (string,
 	var wt git.Worktree
 	if _, err := git.Run(ctx, repo, "rev-parse", "--verify", "-q", "refs/heads/"+branch); err == nil {
 		if !kept {
-			return "", fmt.Errorf("%s already has a branch named %s that isn't this card's, so the card's work can't go there; ask the user (report with need \"input\") what to do", repo, branch)
+			return "", fmt.Errorf("%s already has a branch named %s that isn't this card's, so the card's work can't go there; ask the user what to do", repo, branch)
 		}
 		// remove_repo kept the branch for its commits: the card picks it up again.
 		if wt, err = git.RestoreWorktree(ctx, repo, path, branch, base.Ref); err != nil {
@@ -215,19 +207,21 @@ func (c *Core) addCardPart(ctx context.Context, builderID, name string) (string,
 	if kept {
 		from = fmt.Sprintf("the card's branch kept from before, with its commits (it started from %s)", shortCommit(wt.BaseCommit))
 	}
-	cs.Folders += fmt.Sprintf("- Added %s: its worktree is %s, on branch %s, %s.\n", repo, wt.Path, branch, from)
+	if !b.inTurn { // the builder called it, or will hear of it with its next message
+		cs.Folders += fmt.Sprintf("- Added %s: its worktree is %s, on branch %s, %s.\n", repo, wt.Path, branch, from)
+	}
+	cs.addStep("Added "+filepath.Base(repo), CardBySolo)
 	c.setCardLocked(b, *cs)
 	v := c.viewLocked(b)
 	c.mu.Unlock()
 	c.addNotice(builderID, "info", fmt.Sprintf("Working on branch %s from %s in %s too.", branch, base.Ref, filepath.Base(repo)))
 	c.notify(Change{Kind: ChangeThread, ThreadID: builderID, PrevStatus: v.Status, Status: v.Status})
 	go c.countChanges(builderID)
-	return fmt.Sprintf("Added %s to the card. Its worktree is %s, on branch %s, %s. The builder hears of it with its next instructions: say in them what to do there.",
-		repo, wt.Path, branch, from), nil
+	return fmt.Sprintf("Added %s to the card. Its worktree is %s, on branch %s, %s.", repo, wt.Path, branch, from), nil
 }
 
 // removeCardPart takes a repository off a card (by its builder): its worktree goes, and its branch
-// unless it has commits. It returns what the lead is told.
+// unless it has commits. It returns what the builder is told.
 func (c *Core) removeCardPart(ctx context.Context, builderID, name string) (string, error) {
 	c.mu.Lock()
 	b := c.threads[builderID]
@@ -245,24 +239,15 @@ func (c *Core) removeCardPart(ctx context.Context, builderID, name string) (stri
 		c.mu.Unlock()
 		return "", fmt.Errorf("%s is the card's only repository, so it stays; add the one the task needs with add_repo first", p.Repo)
 	}
-	if cs := b.card(); cs.Deferred {
-		// Nothing was made for it: it only leaves the list.
-		b.parts = slices.DeleteFunc(b.parts, func(x *part) bool { return x == p })
-		return c.deferredChangeLocked(b, fmt.Sprintf("Removed %s from the card; nothing was made for it.", p.Repo))
-	}
 	c.pinLayoutLocked(b) // before the count of its parts changes what the layout would be
 	dir := c.sessionDir(b.row)
 	if p.Worktree != "" && (p.Worktree == dir || p.Home == dir) {
 		c.mu.Unlock()
-		return "", fmt.Errorf("%s's worktree is the folder the card's sessions run in, so it stays; tell the builder to leave it alone instead", p.Repo)
+		return "", fmt.Errorf("%s's worktree is the folder the card's sessions run in, so it stays; leave it alone instead", p.Repo)
 	}
 	if p.prOpen() {
 		c.mu.Unlock()
 		return "", fmt.Errorf("%s has an open pull request (%s), so it stays until that is merged or closed", p.Repo, p.PR.URL)
-	}
-	if b.inTurn {
-		c.mu.Unlock()
-		return "", fmt.Errorf("the builder is working, perhaps in %s; remove it once the builder has finished", p.Repo)
 	}
 	// Off the card at once, so nothing else (a count of its changes, a merge) reaches for it.
 	gone := p.Part
@@ -315,7 +300,10 @@ func (c *Core) removeCardPart(ctx context.Context, builderID, name string) (stri
 			if keep && !slices.Contains(cs.Kept, gone.Repo) {
 				cs.Kept = append(cs.Kept, gone.Repo)
 			}
-			cs.Folders += fmt.Sprintf("- Removed %s: %s. Don't work in it.\n", gone.Repo, what)
+			if !b.inTurn {
+				cs.Folders += fmt.Sprintf("- Removed %s: %s. Don't work in it.\n", gone.Repo, what)
+			}
+			cs.addStep("Removed "+filepath.Base(gone.Repo), CardBySolo)
 			c.setCardLocked(b, *cs)
 		}
 		v = c.viewLocked(b)
@@ -325,22 +313,7 @@ func (c *Core) removeCardPart(ctx context.Context, builderID, name string) (stri
 	c.addNotice(builderID, "info", notice)
 	c.notify(Change{Kind: ChangeThread, ThreadID: builderID, PrevStatus: v.Status, Status: v.Status})
 	go c.countChanges(builderID)
-	return fmt.Sprintf("Removed %s from the card: %s. The builder hears of it with its next instructions.", gone.Repo, what), nil
-}
-
-// deferredChangeLocked saves a change to the list of a deferred card's repositories, announces it,
-// and returns what the lead is told: text, and the list now. Call with c.mu held; it unlocks.
-func (c *Core) deferredChangeLocked(b *thread, text string) (string, error) {
-	b.row.UpdatedAt = now()
-	err := c.saveLocked(b)
-	v := c.viewLocked(b)
-	repos := strings.Join(b.repos(), ", ")
-	c.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
-	c.notify(Change{Kind: ChangeThread, ThreadID: b.row.ID, PrevStatus: v.Status, Status: v.Status})
-	return fmt.Sprintf("%s The card's repositories now: %s.", text, repos), nil
+	return fmt.Sprintf("Removed %s from the card: %s.", gone.Repo, what), nil
 }
 
 // shortCommit is a commit's first 12 characters, as git shows one.

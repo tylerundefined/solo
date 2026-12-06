@@ -235,8 +235,8 @@ const (
 // again, and a failure wins over checks still running in another. Changes in one repository with no
 // pull request yet, while another's is open, show as ready, not in review: the user's to land.
 func shownStatus(v core.ThreadView) string {
-	if v.Status == core.StatusIdle && v.Card.CardWorking() {
-		return core.StatusRunning // its builder waits while a lead plans or reviews: the card is at work
+	if v.Status == core.StatusIdle && v.Card != nil && v.Card.Reviewer != "" {
+		return core.StatusRunning // a review is at work on the card
 	}
 	if v.NoChanges {
 		return statusNoChanges

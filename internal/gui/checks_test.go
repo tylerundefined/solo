@@ -106,48 +106,6 @@ func openChecksThread(a *App, u *uitest.UI, id string) {
 	u.Settle()
 }
 
-// A thread whose pull request's checks still run waits in its own group, just before In review; once
-// they pass it moves to In review, and once one fails, to Failed.
-func TestWaitingForChecksGroup(t *testing.T) {
-	a, f, u := checksUI(t)
-	a.railQuery.Set("audit") // keeps every group of the rail on screen
-	u.Settle()
-	for id, want := range map[string]string{
-		checksRunningID: "Waiting for checks",
-		checksPassedID:  "In review",
-		checksFailedID:  "Failed",
-	} {
-		if got := railGroupOf(t, u, id); got != want {
-			t.Errorf("%s is under %q, want %q", id, got, want)
-		}
-	}
-	titles := make([]string, len(railGroups))
-	for i, g := range railGroups {
-		titles[i] = g.title
-	}
-	if w, r := slices.Index(titles, "Waiting for checks"), slices.Index(titles, "In review"); w < 0 || w != r-1 {
-		t.Errorf("Waiting for checks is group %d and In review %d, want it just before", w, r)
-	}
-	if y, r := u.Get("card-"+checksRunningID).Bounds().Y, u.Get("card-"+checksPassedID).Bounds().Y; y >= r {
-		t.Errorf("the thread waiting for checks (y %v) sits below the one in review (y %v)", y, r)
-	}
-
-	// The checks finish: passed, it moves to In review.
-	setChecks(a, f, u, checksRunningID, forge.CheckCounts{Total: 5, Passed: 5})
-	if got := railGroupOf(t, u, checksRunningID); got != "In review" {
-		t.Errorf("with its checks passed, the thread is under %q, want In review", got)
-	}
-	// Run again and one fails: it moves to Failed.
-	setChecks(a, f, u, checksRunningID, forge.CheckCounts{Total: 5, Passed: 3, Pending: 2})
-	if got := railGroupOf(t, u, checksRunningID); got != "Waiting for checks" {
-		t.Errorf("with its checks running again, the thread is under %q, want Waiting for checks", got)
-	}
-	setChecks(a, f, u, checksRunningID, forge.CheckCounts{Total: 5, Passed: 4, Failed: 1})
-	if got := railGroupOf(t, u, checksRunningID); got != "Failed" {
-		t.Errorf("with a check failed, the thread is under %q, want Failed", got)
-	}
-}
-
 // The open thread's header counts its pull request's checks, and follows them as they change.
 func TestThreadHeaderCountsChecks(t *testing.T) {
 	a, f, u := checksUI(t)
@@ -206,42 +164,6 @@ func TestThreadHeaderChecksWhenNone(t *testing.T) {
 	u.Settle()
 	if got := u.Get("thread-checks-" + checksRunningID).Text(); got != "" {
 		t.Errorf("a narrow panel spells out the checks: %q", got)
-	}
-}
-
-// A pull request just opened, with no checks reported yet, waits for them: under Waiting for checks,
-// its header and merge card say so rather than that they passed, and it can't merge. Once they're
-// queued they run.
-func TestWaitingForChecksJustOpened(t *testing.T) {
-	a, f, u := checksUI(t)
-	waiting := &forge.PR{Kind: forge.GitHub, Number: 204, URL: "https://github.com/acme/api/pull/4", State: forge.StateOpen,
-		Checks: forge.ChecksWaiting, Blocked: "waiting for checks"}
-	const id = "k3k4k5k6-waiting"
-	f.mu.Lock()
-	f.threads = append(f.threads, checksThread(id, "Trim the audit log", waiting))
-	f.mu.Unlock()
-	a.setThreads(f.Threads())
-	a.railQuery.Set("audit")
-	u.Settle()
-	if got := railGroupOf(t, u, id); got != "Waiting for checks" {
-		t.Errorf("a pull request waiting for its checks is under %q, want Waiting for checks", got)
-	}
-	th, _ := a.thread(id)
-	if cs, ok := mergeChecks(th); !ok || cs.checks != forge.ChecksWaiting || cs.text != "Waiting for checks" {
-		t.Errorf("merge card checks %+v, want waiting for checks", cs)
-	}
-	if th.CanMerge {
-		t.Error("can merge before its checks started")
-	}
-	openChecksThread(a, u, id)
-	key := "thread-checks-" + id
-	if got := u.Get(key).Text(); got != "Waiting for checks" {
-		t.Errorf("header checks %q, want Waiting for checks", got)
-	}
-
-	setChecks(a, f, u, id, forge.CheckCounts{Total: 3, Pending: 3})
-	if got := u.Get(key).Text(); got != "3 running" {
-		t.Errorf("once queued, the header says %q, want 3 running", got)
 	}
 }
 

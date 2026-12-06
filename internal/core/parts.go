@@ -210,6 +210,9 @@ func (c *Core) partWorktreePath(row store.Thread, repos []string, i int) string 
 	if ps := loadParts(row); i < len(ps) && ps[i].Repo == repos[i] && ps[i].Home != "" {
 		return ps[i].Home
 	}
+	if d := cardDir(row); d != "" {
+		return filepath.Join(d, partDirs(repos)[i]) // a card's worktrees are in the folder its sessions run in
+	}
 	if len(repos) == 1 {
 		return c.worktreePath(repos[0], git.Slug(row.Title)+"-"+row.ID[:6])
 	}
@@ -235,7 +238,7 @@ func (c *Core) addedPartPath(row store.Thread, repos []string, repo string) stri
 // cardDir is the folder a card's builder and leads run their sessions in (CardState.Dir), or "" when
 // the row isn't a card's builder, or its card hasn't fixed one.
 func cardDir(row store.Thread) string {
-	if row.Card == "" || row.Kind == store.KindLead {
+	if row.Card == "" || row.Kind != store.KindWorker {
 		return ""
 	}
 	var cs CardState
@@ -251,7 +254,7 @@ func cardDir(row store.Thread) string {
 // after.
 func (c *Core) pinLayoutLocked(t *thread) {
 	cs := t.card()
-	if cs == nil || cs.Lead == "" || t.inPlace() {
+	if cs == nil || !t.isCardBuilder() || t.inPlace() {
 		return // not a card's builder, or one that works in the folder itself
 	}
 	t.syncRow()

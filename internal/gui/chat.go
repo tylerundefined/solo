@@ -28,6 +28,10 @@ const chatMaxWidth = 780
 
 // gutter is the space at each side of a conversation: less in a compact window, whose width the text
 // needs.
+// composerInset is how far a composer sits from the sides and foot of its panel: nearer than the
+// conversation's gutter, so it is wider than the messages above it.
+const composerInset = space2
+
 func gutter(ctx *ui.Context) float32 {
 	if isCompact(ctx) {
 		return space4
@@ -51,11 +55,10 @@ func (a *App) orchestratorView(ctx *ui.Context) ui.Element {
 		body = a.transcript(v, items, "orch")
 	}
 	return ui.Div().Column().Grow(1).MinHeight(ui.Px(0)).
-		// The merge cards still waiting, kept in view at the top right whatever the scroll (mergepill.go).
-		// The board has them in its columns already.
-		Child(ui.Div().Column().Grow(1).MinHeight(ui.Px(0)).Child(body).
-			Child(ui.If(!a.cfg.Get().Board, ui.Component(a.mergePill)))).
-		Child(ui.Div().Column().Align(ui.Center).PaddingX(gutter(ctx)).PaddingBottom(gutter(ctx) - space2).Shrink(0).
+		Child(ui.Div().Column().Grow(1).MinHeight(ui.Px(0)).Child(body)).
+		// The composer reaches nearer the panel's edges than the conversation does, so it reads as the
+		// panel's own and the messages sit inside it.
+		Child(ui.Div().Column().Align(ui.Center).PaddingX(composerInset).PaddingBottom(composerInset).Shrink(0).
 			Child(ui.Div().Column().Gap(space2).Width(ui.Full).MaxWidth(ui.Px(chatMaxWidth)).
 				// A component of its own: what it reads re-renders it, not the conversation.
 				Child(ui.Component(a.hintBar)).
@@ -94,14 +97,6 @@ func (a *App) orchState(ctx *ui.Context, v core.ThreadView) *ui.DivElement {
 		state = state.Tooltip(tip).Child(statusMark(ctx, core.StatusBackground)).Child(what)
 	}
 	return state
-}
-
-// orchBarState is orchState in a compact window's bar: a component of its own, which reads Solo's view
-// and counts its background work's time without rendering the bar again.
-func (a *App) orchBarState(ctx *ui.Context) ui.Element {
-	v, _ := a.thread(core.OrchestratorID)
-	ticking(ctx, len(v.Background) > 0)
-	return a.orchState(ctx, v).Key("solo-bar-state")
 }
 
 // soloStateLine ends Solo's conversation while Solo isn't idle and the conversation doesn't show it
@@ -552,9 +547,18 @@ func visible(it *core.Item) bool {
 		var d core.TaskData
 		it.Decode(&d)
 		return d.ToolUseID == "" || d.Background
+	case core.ItemUser:
+		// A review's findings, as its card's builder was sent them: the review's own row shows them.
+		var d core.UserData
+		it.Decode(&d)
+		return !(d.Synthetic && d.From == core.FromSolo && strings.HasPrefix(d.Text, reviewMessagePrefix))
 	}
 	return true
 }
+
+// reviewMessagePrefix starts the message that gives a card's builder a review's findings
+// (core.reviewMessage).
+const reviewMessagePrefix = "A code review of your work"
 
 // workingLabel is what Solo's in-chat working line says: an API retry, the tool call in progress, or a
 // line of what Solo last thought this turn, in place of the thoughts themselves.
@@ -597,10 +601,11 @@ func (a *App) rowView(ctx *ui.Context, v core.ThreadView, r row) ui.Element {
 	case core.ItemUser:
 		var d core.UserData
 		it.Decode(&d)
-		if d.Synthetic {
+		if d.Synthetic && !v.IsWorker {
 			return a.updateView(ctx, d.Text)
 		}
-		if d.From == core.FromOrchestrator {
+		if d.From == core.FromOrchestrator || d.Synthetic {
+			// Solo's message to a card: one it wrote in the chat, or one the app sent (fix the checks, say).
 			return ui.Div().Column().Gap(space1).Align(ui.Start).
 				Child(ui.Div().Row().Align(ui.Center).Gap(6).PaddingLeft(2).
 					Child(brandMark(14)).
@@ -675,6 +680,10 @@ func (a *App) stepView(ctx *ui.Context, it *core.Item, v core.ThreadView) ui.Ele
 		var d core.ProposalData
 		it.Decode(&d)
 		return a.proposalCard(ctx, d)
+	case core.ItemReview:
+		var d core.ReviewData
+		it.Decode(&d)
+		return reviewView(ctx, d)
 	case core.ItemTurn:
 		var d core.TurnData
 		it.Decode(&d)
@@ -1196,8 +1205,13 @@ func turnView(ctx *ui.Context, d core.TurnData) ui.Element {
 		Child(ui.Text(msg).FontSize(13).TextColor(t.Text).Selectable().Grow(1).MinWidth(ui.Px(0)))
 }
 
-// cardPad is the padding of the cards in a conversation: the merge card and the question card.
+// cardPad is the padding of the cards in a conversation: the merge card and the question card. They
+// reach out past the conversation's column by it (and their border, cardBleed), so the text in them
+// lines up with the messages around them.
 const cardPad = space3
+
+// cardBleed is how far a conversation's card reaches past its column on each side.
+const cardBleed = cardPad + 1
 
 // proposalCard is the orchestrator's recommendation to merge a thread, with the Merge button.
 func (a *App) proposalCard(ctx *ui.Context, d core.ProposalData) ui.Element {
@@ -1231,7 +1245,7 @@ func (a *App) proposalCard(ctx *ui.Context, d core.ProposalData) ui.Element {
 		if isCompact(ctx) || a.chatWidth(ctx) < 380 {
 			actions.Wrap()
 		}
-		card := ui.Div().Column().Gap(space3).Padding(cardPad).Radius(radiusL).Background(t.Surface).Key("proposal-"+d.ThreadID).
+		card := ui.Div().Column().Gap(space3).Padding(cardPad).MarginX(-cardBleed).Radius(radiusL).Background(t.Surface).Key("proposal-"+d.ThreadID).
 			Border(1, t.BorderStrong).
 			Child(a.proposalHeader(ctx, th)).
 			Child(a.agentText(ctx, d.Summary, a.threadBases(d.ThreadID), nil, nil)).
@@ -1262,7 +1276,6 @@ func (a *App) cardMenu(th core.ThreadView, request bool, extra ...ui.MenuItem) [
 
 // requestChanges starts a message to Solo asking for changes to the thread: Solo passes them on.
 func (a *App) requestChanges(title string) {
-	a.pillOpen.Set(false)
 	a.orchDraft.Set("Changes for “" + title + "”: ")
 	a.orchFocus.Focus()
 }
@@ -1388,7 +1401,7 @@ func (a *App) askForm(ctx *ui.Context, threadID, toolUseID string, qs []agent.Qu
 		for _, o := range q.Options {
 			all += "\n" + o.Description
 		}
-		return ui.Div().Column().Gap(space3).Padding(cardPad).Radius(radiusL).Background(t.Surface).
+		return ui.Div().Column().Gap(space3).Padding(cardPad).MarginX(-cardBleed).Radius(radiusL).Background(t.Surface).
 			Border(1, t.Warning.Alpha(0.4)).
 			ContextMenu(func() []ui.MenuItem { return a.pathMenu(findPaths(all, bases)) }).
 			OnKeyDown(func(e *ui.KeyEvent) {
@@ -2044,15 +2057,11 @@ func hiddenActions(built, action []bool, top bool) []int {
 // chatWidth estimates the width of Solo's conversation column.
 func (a *App) chatWidth(ctx *ui.Context) float32 {
 	w, _ := ctx.WindowSize()
-	if a.cfg.Get().Board {
-		// On the board, Solo's conversation is in the thread panel's place, or a compact window's drawer.
-		if isCompact(ctx) {
-			return boardSoloDrawerWidth(w)
-		}
-		return a.panelWidth(ctx)
-	}
 	if isCompact(ctx) {
 		return w
+	}
+	if l := a.chatSize.Get(); l.Unit == ui.Px(0).Unit {
+		return l.Value - 2*space2 // the left pane, less its inset's padding
 	}
 	chat := w - railW(ctx) - space2
 	if a.openID.Get() != "" {

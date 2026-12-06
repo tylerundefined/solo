@@ -926,6 +926,14 @@ func (c *Client) Interrupt(ctx context.Context, threadID string) error {
 	return c.do(ctx, "interrupt", threadParams{Thread: threadID}, nil)
 }
 
+func (c *Client) ReviewCard(ctx context.Context, threadID, model string) error {
+	return c.do(ctx, "reviewCard", modelParams{Thread: threadID, Model: model}, nil)
+}
+
+func (c *Client) StopCard(ctx context.Context, threadID string) error {
+	return c.do(ctx, "stopCard", threadParams{Thread: threadID}, nil)
+}
+
 func (c *Client) Answer(threadID, toolUseID string, answers map[string]string) error {
 	return c.soon("answer", answerParams{Thread: threadID, ToolUse: toolUseID, Answers: answers}, nil)
 }

@@ -195,7 +195,7 @@ func TestUsageTurnCosts(t *testing.T) {
 	if got == nil {
 		t.Fatalf("no usage for the thread: %+v", rep.Threads)
 	}
-	if d := got.CostUSD - base; d < 1.249 || d > 1.251 || got.Kind != UsageKindThread || got.Title != a.Title {
+	if d := got.CostUSD - base; d < 1.249 || d > 1.251 || got.Kind != UsageKindCard || got.Title != a.Title {
 		t.Errorf("thread usage = %+v (base %v), want 1.25 more", got, base)
 	}
 	for i := 1; i < len(rep.Threads); i++ {

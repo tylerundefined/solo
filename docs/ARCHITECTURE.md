@@ -1,7 +1,8 @@
 # Solo — architecture (draft v0.1)
 
-A desktop app where you talk to one long-running **orchestrator** that starts, watches, and reports on
-Claude **worker threads**, each working in its own git worktree.
+A desktop app with one screen: your todos and a chat with one long-running **orchestrator** (Solo) on
+the left, and a board of **cards** on the right. Each card is one task and one Claude agent (its
+builder), working in its own git worktree; you and Solo both talk to it directly.
 
 ## Decisions
 
@@ -12,8 +13,8 @@ Claude **worker threads**, each working in its own git worktree.
 | Orchestrator | One **global** session, resumed across restarts. Knowledge of live state comes from tools, not its transcript. |
 | Repos | Settings hold a list of folders; every git repo found under them is known to the orchestrator. A folder there that isn't in git (and holds no repo) is listed too and takes threads the way t3code does: the thread works directly in the folder (`Part.InPlace`), with no worktree, branch, diff or merge, alone (not with other repos), and Done or Discard never touch the folder. So does a repo with no commits on any branch (`git.HasCommits`; commits under other refs, such as t3code's checkpoints, don't count), which has nothing to start a worktree from. A board card there still has a diff: see Board. Settings or Solo's `init_repo` tool can put the folder in git instead: `git init` on main, a default `.gitignore` if it has none, and a first commit. |
 | Workers | One git worktree + branch per thread, `bypassPermissions`, no sandbox. |
-| Landing | Solo proposes; **you** click Open PR (GitHub via `gh`, GitLab via `glab`), then Merge once checks pass, or the forge auto-merges. Repos without a remote merge locally ("Merge locally"): `git merge-tree` builds the merge without touching a checkout, so it works with uncommitted changes or another branch checked out; a checkout on the base branch then fast-forwards, keeping your edits. A conflict goes back to the thread to resolve ("Resolving conflicts"), and the branch merges when it finishes (at most twice). Work that lands outside these buttons counts too (`internal/core/landed.go`): a PR the thread opens itself (`gh pr create`/`glab mr create` in its Bash output, also found in the saved transcript after a restart) or one opened from a branch it pushed (`gh pr list --head`, only PRs opened since the thread started) is linked and followed like Solo's own; and a clean worktree whose changes are already in `main` or a freshly fetched `origin/main`, by ancestry or by content (`git merge-tree` of the branch into the base changes nothing, so squash merges, rebases and cherry-picks count), is marked merged, ready for Done. A thread started from an open PR's branch (`spawn_thread` with `base`) to add to it is the exception: once its work is in origin's copy of that branch, that PR becomes the thread's (found with `gh pr list --head <base>`; never for the default branch), its later commits are pushed there (no force), and it is merged when the PR merges. These checks run when a turn ends, on load, and every 5 minutes for waiting threads. |
-| Layout | Title bar (go-to-thread, settings) · thread rail on the left · orchestrator chat · a thread panel that slides in from the right (50/50, resizable). The rail filters by repository when threads span several. |
+| Landing | **You** click Open PR (GitHub via `gh`, GitLab via `glab`), then Merge once checks pass, or the forge auto-merges. Repos without a remote merge locally ("Merge locally"): `git merge-tree` builds the merge without touching a checkout, so it works with uncommitted changes or another branch checked out; a checkout on the base branch then fast-forwards, keeping your edits. A conflict goes back to the thread to resolve ("Resolving conflicts"), and the branch merges when it finishes (at most twice). Work that lands outside these buttons counts too (`internal/core/landed.go`): a PR the thread opens itself (`gh pr create`/`glab mr create` in its Bash output, also found in the saved transcript after a restart) or one opened from a branch it pushed (`gh pr list --head`, only PRs opened since the thread started) is linked and followed like Solo's own; and a clean worktree whose changes are already in `main` or a freshly fetched `origin/main`, by ancestry or by content (`git merge-tree` of the branch into the base changes nothing, so squash merges, rebases and cherry-picks count), is marked merged, ready for Done. A thread started from an open PR's branch (`spawn_thread` with `base`) to add to it is the exception: once its work is in origin's copy of that branch, that PR becomes the thread's (found with `gh pr list --head <base>`; never for the default branch), its later commits are pushed there (no force), and it is merged when the PR merges. These checks run when a turn ends, on load, and every 5 minutes for waiting threads. |
+| Layout | Title bar (search, settings) · on the left, the todos over Solo's chat with the usage limits at its foot · on the right, the board's three columns (resizable divider between them). A card opens in place of the columns beside its own. A compact window shows one at a time: Solo's chat or the board (a switch in its bar), or the open card. |
 | Persistence | SQLite (`modernc.org/sqlite`, no cgo), owned by Go. Claude's own transcripts are used only for `resume`. |
 
 ## Process model
@@ -123,34 +124,22 @@ folder, with a `$exit` marker when its process ends, for debugging and replay te
   `allow` tool policy: Bash runs any command (compound commands, `cd`, builds, scripts, git writes).
   Edit and Write aren't offered. By process, not permission, code changes to repositories go to worker
   threads so they get a branch, diff and review.
-- **MCP tools:** `list_repos`, `list_threads(include_closed?, limit?, days?, repo?)` (open threads,
+- **MCP tools:** `list_repos`, `list_threads(include_closed?, limit?, days?, repo?)` (open cards,
   never capped; with `include_closed`, closed ones (merged, discarded, marked done) newest first,
   capped at the 20 newest from the last 30 days unless `limit` (max 100) or `days` asks for more, with a
-  line counting those left out), `get_thread(id)` (status, last summary, files changed,
-  pending question; for a done thread, what reopening it brings back), `read_thread(id, tail)`,
-  `spawn_thread(repo, title, prompt, model?, base?, scratch?)`, `message_thread(id, text)`,
-  `interrupt_thread(id)`, `get_diff(id)`, `propose_merge(id, summary)` (renders a Merge card in place of the
-  thread's earlier one; only you can press it; a thread whose PR is open gets one even while the PR
-  can't merge yet, and the card's button says why), `answer_question(id, answer)`, `reopen_thread(id)` (Restore from History when
-  the user asks: its kept branch, or a new one from the base branch's head when its work landed, it
-  had none, or it was discarded), `set_scratch(id, on)` (turns a thread's scratch mode on or
-  off when the user asks; see Worker threads › Scratch threads). Solo also has the secret tools every
-  thread has (see Secrets).
-- **Proactive updates:** when a worker finishes, fails, or asks a question, Go queues a synthetic
-  `[thread update]` message. Updates are batched while the orchestrator is busy and delivered when
-  it's idle, so it reports without being asked. Solo's chat shows neither these nor Solo's steps as
-  rows: each exchange opens with a sentence or two that says what the threads reported and what Solo
-  did ("A and B have questions. Solo messaged C."), with the word for what happened in its status's
-  color and each thread's name a link to it, and a rule sets the exchanges apart (`gui/summary.go`).
-  The sentences are built from fixed wording, not by a model.
-- **The open thread:** each UI tells core which thread it has open beside Solo's chat
-  (`api.Opener`; `core.SetViewing`): the desktop window whether or not it is in front, a paired
-  device with its watch, until the watch lapses or the session ends. A turn that ends in an open thread
-  (finished, waiting on background work, failed, asking, interrupted) starts no Solo turn, since the
-  user read it there: it becomes a note for Solo's next message, one per thread. The exception is
-  finished work that still needs a merge card (files changed, in git, not scratch, no card or open PR
-  yet): Solo gets the update, marked as read by the user, and proposes the merge without recapping it.
-  Pull request events, merges, discards and the merge after conflicts are resolved go to Solo as usual.
+  line counting those left out), `get_thread(id)` (status, its board column and why, its steps, last
+  summary, files changed, pending question; for a done card, what reopening it brings back),
+  `read_thread(id, tail)`, `spawn_thread(repo, title, prompt, model?, base?, scratch?)` (makes a card),
+  `message_thread(id, text)` (the card shows it as Solo's), `interrupt_thread(id)`, `get_diff(id)`,
+  `answer_question(id, answer)`, `reopen_thread(id)` (Restore from History when the user asks: its kept
+  branch, or a new one from the base branch's head when its work landed, it had none, or it was
+  discarded), `set_scratch(id, on)`, and the tools a card's buttons use, for when the user asks:
+  `review_card(id, model?)`, `stop_card(id)`, `open_pr(id, draft?)`, `merge(id)`, `close_card(id, done|discard)`
+  and `rename_card(id, title)`. Solo also has the secret tools every card has (see Secrets).
+- **No updates from cards:** Solo hears nothing when a card finishes, asks or fails: the board shows
+  it, and Solo reads a card (`get_thread`) when the user asks about it. Its chat holds only the
+  conversation with the user. (The machinery that delivered `[thread update]` messages remains for
+  what an older version saved, and has no producers.)
 - **Queued messages:** the user's message to Solo while it works (a turn running, or a message just sent
   whose turn hasn't started) doesn't steer. `core.send` keeps it on the thread (`thread.queue`, shown as
   `ThreadView.Queued`, saved under the `state.queue.orchestrator` setting) instead of sending it, and so
@@ -158,17 +147,16 @@ folder, with a `$exit` marker when its process ends, for debugging and replay te
   (Stop included: stopping moves on to what waits), `sendQueued` hands Solo the oldest as an ordinary
   message, which then joins the transcript; the end of that turn hands over the next, so each queued
   message is a turn of its own, in the order sent. A user message to Solo takes its hidden context (a
-  recap after a fresh session, notes) when it is handed over (`SetSoloContext`), not when it queued. A
+  recap after a fresh session) when it is handed over (`SetSoloContext`), not when it queued. A
   restart keeps the queue; `ResumeInterrupted` sends it after Solo's own carrying on (or at once, if Solo
-  wasn't carried on, unless it still waits on a question). A message that can't be delivered says so in
-  the transcript, as any message does, and the next one is tried. While Solo waits on its own question
-  (AskUserQuestion), a message isn't queued by Go: it goes to Claude, as before, and the question is
-  answered in its card. Thread updates wait for queued messages, which go first. Sessions rotate only
-  between turns, so a queued message goes to whichever session is current when it is handed over.
+  wasn't carried on, unless it still waits on a question). While Solo waits on its own question
+  (AskUserQuestion), a message isn't queued by Go: it goes to Claude, and the question is answered in its
+  card. Sessions rotate only between turns, so a queued message goes to whichever session is current
+  when it is handed over.
 - **To-do list:** `add_todo`, `update_todo`, `remove_todo`, `list_todos` (core/todos.go). Solo judges
   what's a todo; most have no thread. A todo linked to threads is ticked off when their work lands
-  (a pull request opened or merged, a merge, or the thread marked done). Thread updates list the open
-  todos so Solo can tick off the rest.
+  (a pull request opened or merged, a merge, or the thread marked done). The user can tick todos off,
+  or Start one as a card.
 - **Sessions rotate; the chat doesn't:** once a turn ends with its context at 120k tokens (Settings:
   60k, 120k, 250k or never), or the user returns after 3 hours with 15k or more, Go starts Solo on a fresh Claude session (between turns
   only) rather than letting the SDK compact. The next message carries a recap built in Go: open
@@ -203,7 +191,7 @@ folder, with a `$exit` marker when its process ends, for debugging and replay te
   or discard; the branch is kept until merged.
 - Session: `cwd` = worktree, `permissionMode: "bypassPermissions"`,
   `allowDangerouslySkipPermissions: true`, default model configurable.
-- AskUserQuestion goes to Go → shows as a card in the rail and orchestrator chat. You or the
+- AskUserQuestion goes to Go → shows in the card and pinned above Solo's composer. You or the
   orchestrator (`answer_question`) can reply.
 - Status machine: `queued → starting → running ⇄ waiting → idle | failed | interrupted → merged |
   discarded | archived`, plus `running ⇄ background`. No concurrency cap. After each turn Solo counts
@@ -213,9 +201,9 @@ folder, with a `$exit` marker when its process ends, for debugging and replay te
   with `run_in_background` or a background subagent still runs. The CLI sends
   `background_tasks_changed` with every live background task (replace semantics; ambient tasks are
   left out), which Direct reports as a `background` event. A turn that completes with any left
-  ends `background`, not `idle`: shown at work (rail's Working group, an hourglass, the pinned line
+  ends `background`, not `idle`: shown at work (its card in Working, an hourglass, the pinned line
   says what and for how long), landing disabled in the header and the
-  merge card alike, `propose_merge` refused, and the orchestrator told it isn't finished. When a task
+  merge card alike, and the orchestrator told it isn't finished. When a task
   finishes by itself (`task_notification` completed or failed) the list empties and the CLI starts a
   turn of its own to read it, so the thread stays `background` until that turn ends (30 s fallback if
   none comes). A task stopped (`stopTask`, or Claude's TaskStop) wakes no turn: the thread settles at
@@ -230,7 +218,7 @@ folder, with a `$exit` marker when its process ends, for debugging and replay te
   carried on 3 times within 5 minutes stays stopped (loop guard, logged in the `resume-log` setting), and
   Settings › General can turn this off. A thread waiting on a question stays waiting: the question is
   pending again, and its answer reaches the thread as a message. Threads the user stopped stay stopped.
-- Threads stay in the rail until the user marks them **Done**, offered for any thread that isn't working,
+- Cards stay on the board until the user marks them **Done**, offered for any thread that isn't working,
   landed or not. Done sets `done_at`, removes its worktree, and moves the thread to Settings › History;
   a thread whose work landed (or had none) loses its branch too. One with changes that haven't landed
   (`Unlanded`) asks first, and keeps its branch with its uncommitted edits committed, so nothing is
@@ -245,8 +233,7 @@ folder, with a `$exit` marker when its process ends, for debugging and replay te
   `spawn_thread(..., scratch: true)` or turns the mode on or off with `set_scratch(id, on)`, only
   when the user says so; the user does it from the thread's More menu ("Mark as scratch", "Not
   scratch"), and a "scratch" label shows in its header, beside where "not in git" would. Nothing
-  about landing asks for attention: `propose_merge` refuses it, turning the mode on deletes its merge
-  card, it doesn't count toward "needs you" (rail, the bar's count, Solo's chat pill, next-thread),
+  about landing asks for attention: it doesn't count toward "needs you" (the bar's count, next-thread),
   failed checks on a PR it already has raise no notification, and an idle one reads as Finished, as
   an in-place thread does. A question or a failure still needs the user. Thread updates, `get_thread`
   and `list_threads` tell Solo it is a scratch thread with nothing to land, and the user turning the
@@ -389,152 +376,93 @@ session (`agent/testdata`, `TestNormalizerMatchesRecordedEvents`). Tests run a f
 (`agent/agenttest`): the test binary, started with the CLI's flags, speaks the same protocol with
 scripted behavior.
 
-## Briefs (`core/brief.go`)
+## Board (`gui/board.go`, `gui/cardview.go`, `core/card.go`, `core/cardconflicts.go`, `core/route.go`)
 
-A small model (Settings › `summaryModel`, Haiku by default; `noSummaries` turns it off) writes each
-worker's brief while the board is on, since only the board's cards show it: while a turn runs, what it has done so far and what it
-is doing now (`ThreadView.Now`); when it ends, what it did, where the whole task stands, and what it
-needs (`input`, `review` or `blocked`). It reads a digest of the turn's items built in Go (the user's
-messages, tool calls in a few words, the agent's messages, errors), never the thinking, and the card
-shows only what it writes. The first brief comes a few seconds into a turn, then at most every 20 s
-while there is new activity the digest shows (not thinking alone, nor a tool call's success), then one
-at the turn's end; two run at once at most, the rest waiting their turn, and a failed call backs off for
-two minutes. A card's builder gets no turn-end brief: its card shows the lead's review instead. It is saved with the thread (`threads.brief`). A card added without a title
-is named by the same model.
+Every worker is a card: one task and one builder session, which the user (in the card) and Solo
+(`message_thread`) both talk to. Its state is `CardState`, kept as JSON on the thread (`threads.card`).
 
-## Board (`gui/board.go`, `gui/boardsolo.go`, `gui/cardview.go`, `core/card.go`, `core/route.go`)
+**Columns.** A card is in one of four columns, each whose move it is: Working (the builder or a review
+is at it), Your turn (it finished, asked something, failed, was stopped, or its pull request conflicts
+or failed its checks), Waiting (a pull request is open, until it merges; passing checks don't move it)
+and Done (merged, marked done or discarded). The board shows three: Working, Your turn, and Landing,
+which holds the Waiting cards and under them, a line each, the Done ones of the last three days, less
+what the user cleared (`Settings.BoardClearedAt`, `BoardClearedCards`; History keeps them all). The column is stored on the
+card (`CardState.Column`) with why and when it last moved (`Moved`), and changes only when the thread
+does: `notify` runs `syncCardLocked` on each thread change before anyone hears of it, which sets the
+column `cardColumnLocked` gives for the thread's state and marks the change with `Change.CardTo`. The
+GUI only reads it (`gui.boardColumn`). A card coming to Your turn is an OS notification, saying why.
 
-Settings › `board` (the title bar's switch) shows the workers as cards in place of the rail and Solo's
-chat: To do (the new-task box, a quiet line until it is used, which takes the task as the user would
-tell Solo, with pasted or dropped images and files; then cards starting; and at its foot, since there
-is no rail, the todos Solo keeps, each of which Start adds as a card linked to it, and the usage limits),
-Working, Your turn (the chip says why: a question, needs input, blocked, failed, merge conflicts on its
-pull request, failed checks, or work only the user can land, ready to merge here or to open a pull
-request; answered), Landing (anything with an open pull request or a merge under way, until it merges,
-unless the pull request conflicts with its base: merging, resolving a local merge's conflicts, a pull
-request waiting on checks, review or auto-merge, a pull request ready to merge) and Done
-(finished in the last three days, less what the user cleared: the whole column, `Settings.BoardClearedAt`,
-or a card at a time, `BoardClearedCards`; History keeps them all). The column comes from the thread's state, so the agents move the
-cards.
+**Steps.** A card shows what it did, oldest first (`CardState.Steps`), with its newest coloured: blue
+while it works, amber when it asks, red when it failed. They come from the builder's own todo list
+(TodoWrite, or Claude Code's TaskCreate and TaskUpdate, read as the calls stream in:
+`cardTodosLocked`): finished todos join the steps, once, and the one in progress is `CardState.Now`.
+A turn that finished with no new step adds the first line of its report (`cardTurnEndLocked`), and Solo
+adds its own for what it sees happen: a review and its findings, a stop, repositories added or removed, a
+pull request opened, failed checks, conflicts, a merge. No model summarizes a card. The builder's
+instructions ask it to keep a todo list for every task (`cardRules`). The board card shows the last four
+steps with "+N earlier"; a collapsed card (`Settings.BoardCollapsed`) is one line with its newest step.
 
-Solo's chat is still a click away on the board (`gui/boardsolo.go`): the title bar's chat button opens
-it in the thread panel's place, at the same size, with the board still in view and usable beside it.
-The panel holds one or the other: opening a thread replaces the chat, and opening the chat closes the
-thread. The button slides it back, and so does Escape while the focus is in the panel but not in a text
-field (in the composer, Escape only lets go of the keyboard). A compact window opens it in a drawer from
-the right instead. It is open for the session only, and closes when the board is switched off. The
-chat has no merge pill on the board, whose Landing and Your turn columns show those cards already.
+**Making a card.** Solo makes cards (`spawn_thread`), and a todo's Start does (`CreateWorker` with
+`FromUser`), which shows at the top of Working while Solo picks its folders. A card without a folder
+goes where `routeCard` reads its task to be about: the folders it @-mentions; else the small model
+(`Settings.SummaryModel`) reading the task against each folder's name, path, README and latest cards;
+else the folders the task names, or the folder of the latest work. Either way the worktrees are made at
+once. A card whose folders Solo only guessed (`CardState.Picked`) is told so before its task
+(`pickedNote`), with the other folders Solo knows.
 
-The user doesn't pick a card's folders: `CreateWorker` with `FromUser` and no repository has Solo
-pick them (`routeCard`), one or several, as Solo would for a thread. The folders the task @-mentions
-(the box's @ button types one in) go first; else the small model (`Settings.SummaryModel`) reads the
-task and its attachments' names against each folder's name, path, README's first paragraph and latest
-cards; else (no model, or no answer) the folders whose names the task says, or the folder of the latest
-work. A folder outside git, or without commits, works alone, so it is left out of several. Meanwhile the
-box's task shows in To do as an adding card.
+**Folders.** Claude keys a session by its folder, so a card's session never moves (`CardState.Dir`). A
+card whose folders Solo guessed, or that has several, runs in a folder of its own,
+`threads/<title>-<id>`, with its worktrees inside it, so any of its repositories can go, the wrong guess
+too. A card in one repository the user or Solo named runs in that worktree, where Claude finds the
+repository's own instructions, settings and skills from the start. The builder changes its folders
+itself as it learns where the work belongs (`cardfolders.go`, as `mcp__solo__add_repo` and
+`remove_repo`): an added repository gets a worktree on the card's branch from the latest commit of its
+default branch, in the card's `threadDir`; a removed one loses its worktree, its uncommitted edits
+committed first, and its branch unless that has commits (`CardState.Kept`, so adding it back picks the
+branch up again). The folder the session runs in, a repository with an open pull request and the card's
+only one stay. Changes made outside the builder's turn reach it before its next message
+(`CardState.Folders`). A card's layout is fixed when its worktrees are first made (`pinLayoutLocked`);
+Restore remakes them where they were (`Part.Home`).
 
-A guess (`routeCard`'s `guessed`: no folder named or @-mentioned, several known) is only where the
-briefer starts, so such a card is deferred (`CardState.Deferred`): `startWorker` makes no worktree or
-branch, and the card goes straight to its briefer. The user sees a bug in the client, but the cause
-may be in the API or a stored procedure in another repository, so the briefer is told (`deferredNote`)
-that nothing is made yet, that Solo's guess is only a guess, and every repository Solo knows with its
-path; it reads them where they are, as the user's own checkouts, and only reads them. It runs in a
-folder of its own, the card's `threadDir` when the card was made, kept on its `CardState.Dir` since
-the title (and with it `threadDir`) may change, and remade if Done removed it (`leadParams`); its
-additional directories are `Settings.Folders`. Until the first brief, `add_repo` and `remove_repo`
-only change the list of parts, and any repository can go, Solo's guess too, as long as one stays.
-The first `brief_builder` makes the worktrees (`leadDone` → `makeWorktrees`, which `startWorker` uses
-too): one branch for the repositories chosen, in the layout their count gives then (one: its own
-worktree, where the builder runs; several: the `threadDir`), with the layout pinned and the flag
-cleared before the brief is sent, so the builder's session only ever opens in them. A worktree that
-can't be made undoes the others and fails the card with the reason (`cardFail`); the user's reply
-goes back to the briefer, which can brief again. Restore leaves a deferred card's parts alone. A card
-whose folders the user named or @-mentioned, or whose guess is the only folder Solo knows or one that
-works in place, isn't deferred: its worktrees are made before its briefer plans, as for a thread; that
-briefer is told the folders were picked (`CardState.Picked`), fixes them with `add_repo` and
-`remove_repo` when the task is plainly about another repository, and asks the user (`report` with need
-`input`) to add the card again only for a folder outside git.
+**Review.** A review runs only when the user presses Review (or asks Solo, `review_card`):
+`ReviewCard` makes a fresh, read-only session (`KindLead`, role `reviewer`, on `Settings.CardReviewModel`
+or a model picked for this review from the button's menu) in the card's folder, with Read, Grep, Glob,
+Bash and the web, and the card tool `review`. It is told the task, what the user and Solo said to the
+card since (`CardState.Replies`), the builder's last report, the commands the builder ran after its last
+edit with the end of their output (`builderRuns`), and the git commands that show the diff. It never sees
+the builder's transcript. Its prompt is `Settings.CardReviewPrompt` (default
+`DefaultCardReviewerPrompt`). It ends with its findings, each with a severity (`must`, `should`, `nit`),
+a file and line, and what to do. They are saved in the builder's transcript (`ItemReview`, shown as a
+review block) and sent to the builder (`reviewMessage`, which the GUI doesn't show again), which replies
+to each; a review with nothing to fix sends nothing. The card stays in Working from the press until the
+builder's reply ends. The reviewer's session closes when it is done; its cost counts toward the card on
+the Usage page.
 
-Once a card's worktrees are made, its repositories can still change: its leads add one the task turns out to need
-(`add_repo`) or take off one it doesn't (`remove_repo`; `cardfolders.go`). An added repository gets a
-worktree on the card's branch, from the latest commit of its default branch, in the card's
-`threadDir`: the `threads/<title>-<id>` folder that holds any of its worktrees (or their `Part.Home`),
-never the per-repository folder its first worktree may share with other threads, so a later rename
-adds the next one beside the others; the folder goes with the last worktree in it. A removed one loses its worktree, its uncommitted edits committed first, and its branch
-unless that has commits (`CardState.Kept`, so adding it back picks the branch up again). Neither
-touches the folder the card's sessions run in, a repository with an open pull request or the card's
-only one, and remove waits while the builder works. Claude keys a session by its folder, so a card's
-layout is fixed when its worktrees are first made (`pinLayoutLocked`): `CardState.Dir` is where its
-builder and leads run, and `Part.Home` where each worktree lives, which `sessionDir` and
-`partWorktreePath` follow, and Restore remakes them at. A card that started with one repository keeps
-running in that worktree; the ones added to it are outside it, given to its sessions as additional
-directories (`outsideDirs`). Threads that aren't cards, and cards made before these were kept, keep
-the layout counted from their repositories. The builder hears what changed with its next brief or fix
-(`CardState.Folders`, `toBuilder`); its instructions list every worktree's path, and the reviewer gets
-the git commands for each.
+**Stop** (`StopCard`) stops a running review, and the builder's turn and background work. Marking a card
+done, discarding it or landing it stops a review first (`endCardWork`).
 
-A card the user adds (`api.Backend.CreateWorker` with `FromUser`, over remote access too; its
-attachments must be ones already saved) is a builder, a worker on the threads' model, and two leads
-(`store.KindLead`) that never edit, each a Claude session of its own on its own model and effort
-(Settings › Models › Board cards; Solo's by default, `Settings.CardModel`):
+**Pull request trouble.** When a card's pull request comes to conflict with its base or fails its checks
+(and Settings › On failed checks isn't "Just notify me"), its builder is asked to merge the base in and
+resolve the conflicts, or to fix the checks; Solo pushes its commits when its turn ends. A card at work
+is asked when its turn ends. It is asked once per trouble (`CardState.Conflicts`), so a builder that
+couldn't fix it leaves the card in Your turn.
 
-- the briefer reads the code and briefs the builder (`brief_builder`), or asks the user first
-  (`report` with need `input`). It runs once, so its context, often the largest, is never read again;
-  its session is closed when the reviewer takes over.
-- the reviewer is made at the builder's first finished turn and told the user's ask, the brief and the
-  builder's report, with the commands the builder ran after its last edit and the end of their output,
-  from its transcript (`builderRuns`). It reviews the diff and the code around it, and doesn't run those
-  checks again: only one that applies and is missing or failed, and then only the tests the change touches. Then it
-  sends the builder back (`send_back`, or `brief_builder` during a review, twice at most in all,
-  `cardMaxRounds`) or writes the user a few lines (`report`). From then on it takes the user's replies (turning them into a `brief_builder`) and the
-  builder's questions (`answer_builder`).
+**In place.** A card in a folder worked in directly (`Part.InPlace`) has no branch. Solo snapshots the
+folder before the builder starts (`snapshotInPlace`, as `Part.Snapshot`) and again for a review, in a
+bare repository of its own for each folder (`git.Snapshots`, under `snapshots/` in the data folder, with
+the folder as its work tree), so nothing is written to the folder or its own `.git`. Changes and Diff show
+the changes since the first snapshot, and Done or Discard deletes the card's snapshot refs.
 
-Each lead ends its turn with one call to its card tools (`cardTools`, an in-process MCP server named
-`card`); `add_repo` and `remove_repo` are the exception, acting at once (outside `Core.mu`) without
-ending the turn or counting as its call. A call is checked and only queued (`leadTool`: one per turn, no `send_back` past the limit, no
-`answer_builder` without a question, each refusal telling the lead what to do instead), and `cardSettled`
-acts on it when the lead's turn ends, so the builder never works while a lead still runs things in the
-same worktree. A turn that calls no tool becomes a review that needs the user, its text. "One per turn"
-is per turn: a call still queued when the lead's next turn starts waits as `thread.leadHeld`, and that
-turn's own call, if it makes one, replaces it.
+**Cards from before.** On load, a worker without a card gets one, keeping its session; a card from the
+old model (a briefer and a reviewer, `CardState.Lead`) gets a fresh builder session on today's builder
+model in its existing worktrees, told the task and the old builder's last report before the user's next
+message (`CardState.Carry`, `migrateCardLocked`).
 
-A lead's turn can end with work it started still running in the background (`StatusBackground`): a
-`wrangler login` waiting for the user to approve a code, say. A `report` it queued shows the user at
-once, since that work may be waiting on them. A `brief_builder`, `send_back` or `answer_builder` waits
-(`leadHeld`) until the work is done and the turn Claude starts to read it ends, or until it settles
-with no such turn (`bgWakeTimeout`); that turn may call a tool of its own instead, which wins. With
-nothing shown, the card says the lead is waiting on work in the background (`CardState.Waiting`, until
-its next turn starts) rather than what it was doing. Those later turns are the lead's to act on
-(`thread.leadCarry`) even once the card is in review: a new `report` replaces the review, and the user
-is told of it as of any new review. Otherwise a lead's turn while the card is in review or building
-(a restart's carrying on) moves nothing. The leads run
-on `claudesdk` in this process, as every session does. Landing, marking done or discarding a card closes
-its leads' sessions first (`closeLeads`), so no lead keeps working, and no cut-off turn starts a review,
-in a worktree about to go.
-
-A card in a folder worked in directly (`Part.InPlace`) has leads too. Before its builder starts, Solo
-snapshots the folder (`snapshotInPlace`, as `Part.Snapshot`), and again when the work comes to the
-reviewer, which is told the `git diff` comparing the two; the leads' prompts get a note
-(`inPlaceLeadNote`) that there is no branch or commit. The snapshots, like t3code's checkpoints, hold
-what `git add -A` would, but in a bare repository of Solo's own for each folder (`git.Snapshots`, under
-`snapshots/` in the data folder, with the folder as its work tree), so nothing is written to the folder
-or its own `.git`. Outside git, the usual dependency and build folders are left out. Changes and Diff
-show the changes since the first snapshot, and Done or Discard deletes the card's snapshot refs.
-
-Separate sessions keep each one's prompt cache on one model: measured on Claude Code, a session that
-switches model writes its whole context again at the new model's price (2x input, as Claude Code caches
-for an hour), while effort changes and restarts with resume keep the cache. `CardState` (`threads.card`)
-links the three threads and holds the phase, the user's last ask, the last brief and the review. The
-leads run in the builder's worktree with Read, Grep, Glob, Bash, the web and their card tools, and no
-tools that edit: their prompts ask them to leave the worktree as they found it. Their prompts are
-Settings › Models › Board card prompts (`Settings.CardPrompt`; empty keeps the defaults in
-`core/cardprompts.go`). Solo's own conversation hears nothing about cards, and the user is notified when
-a review is ready, not when the builder stops.
-
-A card opens over the board (`cardOverlay`): what the user last asked, the lead's review or what the
-agents are doing (with the screenshots of the builder's latest report on that ask, `CardState.Shots`,
-under the review), a reply box to the lead, and tabs for the history (the builder's transcript, or the
-lead's notes) and the changes. A thread that isn't a card opens beside the board, as the rail's do.
+**The open card** (`gui/cardview.go`) takes the place of the board's columns right of the one the card
+was in when it opened (from Landing, the last, those left of it), and stays there while the card moves;
+the columns still shown narrow, down to their least, so it is at least `cardPanelMin` wide. It is the card's
+builder's conversation (`threadPanel`), with its changes a tab away, Review (a split button) or Stop while
+it works in its header beside the landing buttons, and one composer to the builder. Escape closes it.
 
 ## UI (jamb)
 
@@ -546,9 +474,9 @@ lead's notes) and the changes. A thread that isn't a card opens beside the board
   so a tap reaches it in the web client, sits on the block's background without moving the block or
   its text, and leaves selecting, sideways scrolling and the right-click menu as they were. Inline
   code has none.
-- **Right rail:** thread cards (title, repo, status dot, elapsed time, last activity line).
-- **Slide-over:** a thread's transcript, a diff (`codeedit`, read-only), an input to message it
-  directly, and Interrupt / Merge / Discard buttons.
+- **Board:** the cards in three columns beside Solo's chat (see Board).
+- **Open card:** in place of the columns beside its own: its transcript, a diff (`codeedit`, read-only), an
+  input to message it, Review or Stop, and the landing buttons.
 - **Composer button** (as in t3code): send; while the thread works, a red stop button, which turns into
   Steer once there is a message. A message sent then steers the turn and is tagged "Steered". Solo's
   composer has no Steer: while Solo works the button is Stop with an empty box and plain Send (Enter)
@@ -632,8 +560,8 @@ lead's notes) and the changes. A thread that isn't a card opens beside the board
   (`core.ChartRules`). Nothing is stored beyond the message text, so charts replay as the text does,
   and the web client draws them with the same code. A block still open (streaming), nested in another,
   or whose spec is invalid, of an unknown kind or over the limits (64 KB, 12 series, 5,000 points,
-  24 slices, 20 charts a message) shows as code. Excerpts (the rail, notifications) leave charts out.
-- **Usage** (`gui/usage.go`, `gui/usagepage.go`, `core/usage_history.go`): the rail's foot shows each
+  24 slices, 20 charts a message) shows as code. Excerpts (card steps, notifications) leave charts out.
+- **Usage** (`gui/usage.go`, `gui/usagepage.go`, `core/usage_history.go`): the foot of Solo's chat shows each
   usage limit Claude reports (`rate_limit`), and a click on it (or "Usage" in Ctrl+K) opens the Usage
   page: each limit larger, a line of what was left of one over the past day (5-hour) or week, and each
   thread's share of what Solo's turns cost since the weekly window began. Solo keeps every reading that
@@ -643,7 +571,7 @@ lead's notes) and the changes. A thread that isn't a card opens beside the board
   Solo's: the page counts Solo's own turns only. One-shot helper calls (titles, briefs, PR text) aren't
   counted. Machines in the same network (Settings › Remote › Network; REMOTE.md, Networks) share
   usage: the page then merges their readings into the line and lists what each machine's Solo used.
-- **Search:** the rail's filter matches thread titles and repositories. Ctrl+K (the title bar's
+- **Search:** Ctrl+K (the title bar's
   Search) lists threads, including merged ones and History, and, from three letters, messages (yours,
   Solo's and the threads'), found with `core.SearchMessages`.
 - **Model and effort per thread:** the thread's message box shows them; a new model applies at once,
@@ -678,12 +606,10 @@ lead's notes) and the changes. A thread that isn't a card opens beside the board
   box, explain the first thread, the first pinned question and the first merge card, and suggest pairing a
   phone once work has landed (`Settings.Hints`). A web page's backend isn't an `api.Setup`: it shows the
   starter tasks, not the setup or the hints.
-- **Compact windows:** under 700 px wide, as on a phone, there is room for one conversation
-  (`isCompact`, `compactCenter`): Solo's, or the open thread's. One bar tops the window (`compactBar`):
-  the button that opens the drawer, with a count of the threads that need you, then Solo or the
-  thread's title, and for a thread the button that closes it. The drawer (`threadsDrawer`) slides in
-  from the left with Solo, search and Settings over the rail of todos and threads, and closes when
-  you pick one. A thread puts its model under its message box, Settings lists its pages across the
+- **Compact windows:** under 700 px wide, as on a phone, there is room for one thing
+  (`isCompact`, `compactCenter`): Solo's chat with the todos, the board, or the open card. One bar tops
+  the window (`compactBar`): a Solo | Board switch, with a count of the cards that need you, search and
+  Settings; with a card open, its title and the button that closes it. A thread puts its model under its message box, Settings lists its pages across the
   top, and diffs are unified. The desktop window can be made that narrow too.
 - **Touch:** an entry point sets `App.Touch` where the UI is used with fingers (a web page whose
   pointer is coarse). The UI is then drawn 1.2 times larger, so text is about 16 px, Enter in a

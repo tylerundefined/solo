@@ -81,22 +81,17 @@ type thread struct {
 	// (saved under queueKey). queueHidden is the hidden context given with each (SendWithContext).
 	queue       []QueuedMessage
 	queueHidden []string
-	// bs is its brief, the small model's overview for its card, and the state of writing it (brief.go).
-	bs briefState
 	// fromUser: the user wrote its prompt (WorkerSpec.FromUser). Not saved: it matters only until the
 	// prompt is sent.
 	fromUser bool
-	// leadAction is what a card lead's card tool call queued this turn, acted on when the turn ends
-	// (card.go). leadHeld is a call from a turn already over that waits to be acted on: one for the
-	// builder, from a turn that ended with background work still running, until that work is done (or
-	// one the next turn started before cardSettled took it). A newer call replaces it.
-	leadAction, leadHeld *leadReply
-	// leadCarry: the lead's last turn ended with background work running and Solo acted on it, so its
-	// next turns (the one Claude starts to read that work) are still the lead's to act on, whatever the
-	// card's phase. Not saved: a restart's carrying on isn't.
-	leadCarry bool
-	// cardOver: a card's builder whose work is over (landed, done or discarded), so the end of its own
-	// or its leads' last turns moves nothing (closeLeads). Restore clears it. Not saved.
+	// review is what a reviewer's review call gave, acted on when its turn ends (card.go).
+	review *ReviewData
+	// tasksMade are the tasks a card's builder made with TaskCreate, in order; stepsAtTurn is how many
+	// steps its card had when its turn started (card.go). Not saved.
+	tasksMade   []taskMade
+	stepsAtTurn int
+	// cardOver: a card's builder whose work is over (landed, done or discarded), so the end of its last
+	// turn moves nothing. Restore clears it. Not saved.
 	cardOver bool
 }
 
@@ -148,8 +143,6 @@ func (t *thread) view() ThreadView {
 		Queued:      slices.Clone(t.queue),
 		Resolving:   t.resolving,
 		IsWorker:    t.row.Kind == store.KindWorker,
-		Brief:       t.briefOf(),
-		Now:         t.bs.now,
 		Card:        t.card(),
 	}
 	for _, k := range t.live {
@@ -269,14 +262,14 @@ func (c *Core) CreateWorker(ctx context.Context, spec WorkerSpec) (ThreadView, e
 	// commits yet, which has nothing to start a worktree from.
 	inPlace := ""
 	names := append([]string{spec.Repo}, spec.Repos...)
-	picked := false  // Solo picked the card's folders (routeCard), not the user
-	guessed := false // and only guessed them: the task @-mentions none, and Solo knows several
+	picked := false // Solo picked the card's folders from the task's words (routeCard), and only guessed
 	if spec.FromUser && strings.TrimSpace(strings.Join(names, "")) == "" {
 		var err error
+		var guessed bool
 		if names, guessed, err = c.routeCard(ctx, spec.Prompt, append(slices.Clone(spec.Images), spec.Files...)); err != nil {
 			return ThreadView{}, err
 		}
-		picked = true
+		picked = guessed
 	}
 	for _, name := range names {
 		if strings.TrimSpace(name) == "" {
@@ -344,15 +337,10 @@ func (c *Core) CreateWorker(ctx context.Context, spec WorkerSpec) (ThreadView, e
 		CreatedAt:    ts,
 		UpdatedAt:    ts,
 	}, fromUser: spec.FromUser}
-	// A card whose repositories Solo only guessed makes nothing until its briefer has settled them
-	// (CardState.Deferred): no branch name yet either, so nothing removes one that isn't the card's.
-	deferred := guessed && inPlace == ""
 	for _, r := range repos {
 		p := Part{Repo: r, Branch: "solo/" + slug, BaseBranch: spec.Base}
 		if r == inPlace {
 			p = Part{Repo: r, InPlace: true}
-		} else if deferred {
-			p.Branch = ""
 		}
 		t.parts = append(t.parts, &part{Part: p, changed: -1})
 	}
@@ -364,18 +352,18 @@ func (c *Core) CreateWorker(ctx context.Context, spec WorkerSpec) (ThreadView, e
 	if t.row.Model == "" {
 		t.row.Model = c.settings.WorkerModel
 	}
-	var lead *thread
-	if spec.FromUser {
-		// A card on the board: a lead briefs this worker and reviews its work (card.go). In place, its
-		// review is of the changes since a snapshot of the folder (cardSnapshot).
-		lead = c.newLeadLocked(t, spec.Prompt, images, picked, deferred)
-		if err := c.saveLocked(lead); err != nil {
-			c.mu.Unlock()
-			return ThreadView{}, err
-		}
-		c.threads[lead.row.ID] = lead
-		c.bySession[lead.row.SessionID] = lead
+	// Every worker is a card (card.go). One whose repositories Solo only guessed, or that has several,
+	// runs its sessions in a folder of its own with its worktrees inside, so any of them can go, the
+	// wrong guess too. One in a repository the user or Solo named runs in its worktree, where Claude
+	// finds the repository's own instructions, settings and skills from the start; one in place runs
+	// in the folder itself.
+	dir := ""
+	if inPlace == "" && (picked || len(repos) > 1) {
+		dir = filepath.Join(c.worktreesDir(), "threads", slug)
 	}
+	cs := newCard(spec.Prompt, images, picked, dir)
+	raw, _ := json.Marshal(cs)
+	t.row.Card = string(raw)
 	if err := c.saveLocked(t); err != nil {
 		c.mu.Unlock()
 		return ThreadView{}, err
@@ -383,16 +371,7 @@ func (c *Core) CreateWorker(ctx context.Context, spec WorkerSpec) (ThreadView, e
 	c.threads[id] = t
 	c.bySession[t.row.SessionID] = t
 	v := t.view()
-	var leadDir string
-	if lead != nil {
-		leadDir = lead.card().Dir
-	}
 	c.mu.Unlock()
-	if leadDir != "" {
-		if err := os.MkdirAll(leadDir, 0o755); err != nil {
-			c.log.Warn("card: making the briefer's folder", "dir", leadDir, "err", err)
-		}
-	}
 	c.notify(Change{Kind: ChangeThread, ThreadID: id, Status: StatusQueued})
 	c.schedule()
 	if strings.TrimSpace(spec.Title) == "" && spec.FromUser {
@@ -466,9 +445,11 @@ func (c *Core) startWorker(id string) {
 	repos := t.repos()
 	started := len(t.parts) > 0 && t.parts[0].Worktree != ""
 	inPlace := t.inPlace()
-	cs := t.card()
-	isCard := cs != nil && cs.Lead != ""
-	deferred := isCard && cs.Deferred // its worktrees wait for its first brief (leadDone)
+	isCard := t.isCardBuilder()
+	hidden := ""
+	if cs := t.card(); cs != nil && cs.Picked && !row.HasTranscript {
+		hidden = c.pickedNote(t)
+	}
 	parts := make([]Part, len(t.parts))
 	for i, p := range t.parts {
 		parts[i] = p.Part
@@ -494,7 +475,7 @@ func (c *Core) startWorker(id string) {
 			}
 		}
 	}
-	if !started && !inPlace && !deferred {
+	if !started && !inPlace {
 		if err := c.makeWorktrees(ctx, id); err != nil {
 			fail(err)
 			return
@@ -503,26 +484,15 @@ func (c *Core) startWorker(id string) {
 		row = t.row
 		c.mu.Unlock()
 	}
-	c.mu.Lock()
-	if cs := t.card(); cs != nil && cs.Lead != "" && !t.row.HasTranscript {
-		// A card: its lead briefs it first. It waits, idle, for the brief.
-		ch := c.setStatusLocked(t, StatusIdle, "")
-		c.mu.Unlock()
-		c.notify(ch)
-		go c.cardPlan(id)
-		return
-	}
-	c.mu.Unlock()
-	// Workers are started by the orchestrator, which wrote the prompt.
-	if err := c.send(ctx, id, row.Prompt, row.PromptImages, false, from, ""); err != nil {
+	if err := c.send(ctx, id, row.Prompt, row.PromptImages, false, from, hidden); err != nil {
 		fail(err)
 	}
 }
 
 // makeWorktrees makes a worker's worktrees, one per part, on one new branch for every repository,
 // from the latest commit of each one's default branch (or the one Solo named), fetched now, and saves
-// them. The layout follows the count of parts now. A card's is then fixed (pinLayoutLocked), and a
-// deferred card's is no longer deferred. On an error nothing made is left. Call without c.mu held.
+// them. The layout follows the count of parts now, or for a card the folder it was made with; it is then
+// fixed (pinLayoutLocked). On an error nothing made is left. Call without c.mu held.
 func (c *Core) makeWorktrees(ctx context.Context, id string) error {
 	c.mu.Lock()
 	t := c.threads[id]
@@ -579,11 +549,6 @@ func (c *Core) makeWorktrees(ctx context.Context, id string) error {
 	for i, p := range t.parts {
 		p.Part = parts[i]
 	}
-	if cs := t.card(); cs != nil && cs.Deferred {
-		cs.Deferred = false
-		raw, _ := json.Marshal(cs)
-		t.row.Card = string(raw)
-	}
 	// A card's folders can change from now on (add_repo, remove_repo): fix where its sessions run and
 	// its worktrees are.
 	c.pinLayoutLocked(t)
@@ -604,7 +569,7 @@ func (c *Core) openParams(row store.Thread) agent.OpenParams {
 	spec, settings, effort, commitRules := c.orchSpec, c.settings, c.settings.WorkerEffort, c.settings.CommitRules
 	c.mu.Unlock()
 	if row.Kind == store.KindLead {
-		return c.leadParams(row)
+		return c.reviewerParams(row)
 	}
 	if row.Kind == store.KindOrchestrator && spec != nil {
 		p := spec()
@@ -614,10 +579,20 @@ func (c *Core) openParams(row store.Thread) agent.OpenParams {
 		}
 		return p
 	}
+	cwd := c.sessionDir(row)
+	inPlace := false
+	if ps := loadParts(row); len(ps) == 1 && ps[0].InPlace {
+		inPlace = true
+	}
+	tools := SecretToolSpecs
+	if row.Card != "" {
+		ensureDir(cardDir(row))
+		tools = builderTools(inPlace)
+	}
 	return agent.OpenParams{
 		SessionID:      row.SessionID,
 		Resume:         row.HasTranscript,
-		Cwd:            c.sessionDir(row),
+		Cwd:            cwd,
 		Model:          row.Model,
 		Effort:         cmp.Or(row.Effort, effort),
 		Title:          row.Title,
@@ -625,9 +600,10 @@ func (c *Core) openParams(row store.Thread) agent.OpenParams {
 		PermissionMode: agent.PermissionBypass,
 		ToolPolicy:     agent.ToolPolicyAllow,
 		ClaudePath:     c.claudePath(settings),
-		// A thread's only app tools are the secret ones (secrets.go), as mcp__solo__<name>.
+		// A thread's app tools are the secret ones (secrets.go) and a card's add_repo and remove_repo
+		// (cardfolders.go), as mcp__solo__<name>.
 		MCPServerName: "solo",
-		MCPTools:      SecretToolSpecs,
+		MCPTools:      tools,
 		// Repositories added to a card that started with one have their worktrees elsewhere.
 		AdditionalDirectories: c.outsideDirs(row),
 	}
@@ -640,7 +616,7 @@ func workerInstructions(r store.Thread, commitRules string) string {
 	where := fmt.Sprintf(`You work alone in a git worktree of %s on branch %s, created from %s. Other workers may be changing
 other branches of the same repository at the same time; stay on your branch and in this worktree.`, r.RepoPath, r.Branch, r.BaseBranch)
 	if len(ps) == 1 && ps[0].InPlace {
-		return `You are a thread in Solo. Solo is the lead agent the user talks to; it gave you this task.
+		return `You are a thread in Solo, working on one task the user or Solo (the assistant they chat with) gave you.
 You work directly in ` + ps[0].Repo + `, which isn't in git (or has no commits yet): your edits change the
 user's own files at once, with no branch or copy to review first, and other threads may work in the same
 folder.
@@ -656,7 +632,7 @@ folder.
 ` + screenshotRules(true) + `
 ` + ChartRules + `
 ` + SecretRules + `
-- If you need a decision only the user can make, ask with AskUserQuestion.`
+- If you need a decision only the user can make, ask with AskUserQuestion.` + cardRulesFor(r)
 	}
 	if len(ps) > 1 {
 		var b strings.Builder
@@ -678,7 +654,7 @@ merge commits and fixes made later), and override any other commit message conve
 repository's or your own defaults:
 ` + r
 	}
-	return `You are a thread in Solo. Solo is the lead agent the user talks to; it gave you this task.
+	return `You are a thread in Solo, working on one task the user or Solo (the assistant they chat with) gave you.
 ` + where + `
 
 - Do the task you were given completely, verifying your work (build, tests) where the project allows.
@@ -691,7 +667,16 @@ repository's or your own defaults:
 ` + screenshotRules(false) + `
 ` + ChartRules + `
 ` + SecretRules + `
-- If you need a decision only the user can make, ask with AskUserQuestion.` + rules
+- If you need a decision only the user can make, ask with AskUserQuestion.` + cardRulesFor(r) + rules
+}
+
+// cardRulesFor are a card's rules (cardRules) for its builder, or "" for a thread that isn't a card.
+func cardRulesFor(r store.Thread) string {
+	if r.Card == "" || r.Kind != store.KindWorker {
+		return ""
+	}
+	ps := loadParts(r)
+	return cardRules(len(ps) == 1 && ps[0].InPlace)
 }
 
 // quietWakeRule tells a thread how to end a turn that work it ran in the background started, when that
@@ -829,14 +814,15 @@ func (c *Core) send(ctx context.Context, threadID, text string, attachments []st
 		if err := c.reopenForMessage(ctx, threadID); err != nil {
 			return err
 		}
-		// On a board card, the user talks to its lead, never to the builder (card.go).
+	}
+	if !synthetic && (from == FromUser || from == FromOrchestrator) {
+		// What the user or Solo says to a card is kept for its reviews, and the card's note goes first.
 		c.mu.Lock()
-		b, lead, _ := c.cardOfLocked(threadID)
-		isBuilder := b != nil && lead != nil && b.row.ID == threadID
-		c.mu.Unlock()
-		if isBuilder {
-			return c.cardReply(threadID, text, attachments)
+		if t := c.threads[threadID]; t != nil && t.isCardBuilder() {
+			c.cardReplyLocked(t, text)
+			hidden = joinHidden(c.cardNoteLocked(t), hidden)
 		}
+		c.mu.Unlock()
 	}
 	images, files, err := c.splitAttachments(attachments)
 	if err != nil {
@@ -1508,7 +1494,7 @@ func (c *Core) finishIfLanded(id string) {
 	c.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	c.closeLeads(ctx, id)
+	c.endCardWork(ctx, id)
 	c.closeSession(ctx, id)
 	c.removeWorktrees(ctx, id, false)
 	c.mu.Lock()
@@ -1574,7 +1560,7 @@ func (c *Core) Discard(ctx context.Context, threadID string) error {
 	if !v.CanDiscard {
 		return fmt.Errorf("thread %q is already %s", v.Title, v.Status)
 	}
-	c.closeLeads(ctx, threadID)
+	c.endCardWork(ctx, threadID)
 	c.closeSession(ctx, threadID)
 	c.removeWorktrees(ctx, threadID, false)
 	c.mu.Lock()
@@ -1618,7 +1604,7 @@ func (c *Core) Done(ctx context.Context, threadID string) error {
 			}
 		}
 	}
-	c.closeLeads(ctx, threadID)
+	c.endCardWork(ctx, threadID)
 	if v.HasWorktree || v.InPlace {
 		c.closeSession(ctx, threadID)
 		c.removeWorktrees(ctx, threadID, v.Unlanded)
@@ -1711,7 +1697,8 @@ func (c *Core) restore(ctx context.Context, threadID, notice string) error {
 	}
 	repos := partRepos(v.Parts)
 	made := make([]git.Worktree, len(v.Parts))
-	deferred := v.Card != nil && v.Card.Deferred // nothing was made yet: its first brief makes them
+	// A card from before whose briefer never settled its repositories has nothing to remake.
+	deferred := len(v.Parts) > 0 && !v.Parts[0].InPlace && v.Parts[0].Branch == "" && v.Parts[0].Worktree == ""
 	for i, p := range v.Parts {
 		if _, err := os.Stat(p.Repo); err != nil {
 			return fmt.Errorf("%s is gone: %w", p.Repo, err)

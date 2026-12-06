@@ -84,7 +84,7 @@ var toolSpecs = []agent.ToolSpec{
 			"images":{"type":"array","items":{"type":"string"},"description":"Optional paths of image files to send with it, such as the attached images the user gave you."},
 			"files":{"type":"array","items":{"type":"string"},"description":"Optional paths of other files to send with it (documents, archives, logs, data; any kind), such as the attached files the user gave you. Each is copied for the thread, which is told its path and reads it with its tools. An image passed here goes as a file to read, not as a picture."},
 			"todo":{"type":"string","description":"Optional ID of a todo (from add_todo or list_todos) that this thread's work finishes: the app ticks it off when the work lands. Leave it out when the thread does only part of the todo."},
-			"scratch":{"type":"boolean","description":"Start it as a scratch thread: the user only wants to try or test something (a benchmark, a spike) and doesn't mean to land it through git. It still gets its worktree and branch, but nothing asks the user to land it, and you never propose a merge for it. Only when the user says so."}},
+			"scratch":{"type":"boolean","description":"Start it as a scratch thread: the user only wants to try or test something (a benchmark, a spike) and doesn't mean to land it through git. It still gets its worktree and branch, but nothing asks the user to land it. Only when the user says so."}},
 			"required":["repo","title","prompt"]}`),
 	},
 	{
@@ -119,18 +119,52 @@ var toolSpecs = []agent.ToolSpec{
 	},
 	{
 		Name: "set_scratch",
-		Description: "Turn a worker's scratch mode on or off. A scratch thread is one the user only wants to try or test something with, not land: no merge card, and the app doesn't ask the user to land it. " +
-			"Turning it on removes the thread's merge card; turning it off makes it a normal thread to land again. Its worktree, branch and commits don't change. Only when the user says so.",
+		Description: "Turn a worker's scratch mode on or off. A scratch thread is one the user only wants to try or test something with, not land: the app doesn't ask the user to land it. " +
+			"Turning it off makes it a normal thread to land again. Its worktree, branch and commits don't change. Only when the user says so.",
 		InputSchema: schema(`{"type":"object","properties":{
 			"id":{"type":"string","description":"Thread ID or short ID."},
 			"on":{"type":"boolean","description":"true to make it a scratch thread, false to make it a normal thread again."}},"required":["id","on"]}`),
 	},
 	{
-		Name:        "propose_merge",
-		Description: "Show the user a landing card for a worker whose work you reviewed and recommend landing: Open PR (or MR) when the repository has a GitHub or GitLab remote, else Merge. Only the user can press it.",
+		Name: "review_card",
+		Description: "Have a fresh session review a card's work (code review only), as the card's Review button does: it reads the task, the diff and the builder's last report, and its findings go to the card's builder, which fixes them or says why not. " +
+			"Only when the user asks for a review. The card must have finished its turn.",
 		InputSchema: schema(`{"type":"object","properties":{
 			"id":{"type":"string","description":"Thread ID or short ID."},
-			"summary":{"type":"string","description":"One or two sentences: what the change does and why it's ready."}},"required":["id","summary"]}`),
+			"model":{"type":"string","description":"Only when the user names one: a model alias (opus, sonnet, haiku, fable) or ID. Default: the reviewer model in Settings."}},"required":["id"]}`),
+	},
+	{
+		Name:        "stop_card",
+		Description: "Stop whatever works on a card, as its Stop button does: a review, and its builder's turn and background work. It keeps its worktree and can be messaged again.",
+		InputSchema: schema(`{"type":"object","properties":{"id":{"type":"string","description":"Thread ID or short ID."}},"required":["id"]}`),
+	},
+	{
+		Name: "open_pr",
+		Description: "Open a pull request (or merge request) for a card's branch, as its Open PR button does. Only when the user asks. " +
+			"For a repository with a GitHub or GitLab remote; without one, merge lands it locally.",
+		InputSchema: schema(`{"type":"object","properties":{
+			"id":{"type":"string","description":"Thread ID or short ID."},
+			"draft":{"type":"boolean","description":"Open it as a draft."}},"required":["id"]}`),
+	},
+	{
+		Name:        "merge",
+		Description: "Land a card's work, as its Merge button does: its pull request when it can merge now, or its branch merged locally when the repository has no forge. Only when the user asks.",
+		InputSchema: schema(`{"type":"object","properties":{"id":{"type":"string","description":"Thread ID or short ID."}},"required":["id"]}`),
+	},
+	{
+		Name: "close_card",
+		Description: "Move a card to Done, as the user asks: \"done\" marks it done (its worktree goes; a branch with work that hasn't landed is kept, and Settings › History restores it), \"discard\" throws its work away (worktree and branch deleted). " +
+			"Only when the user asks; discard only when they say to throw the work away.",
+		InputSchema: schema(`{"type":"object","properties":{
+			"id":{"type":"string","description":"Thread ID or short ID."},
+			"how":{"type":"string","enum":["done","discard"]}},"required":["id","how"]}`),
+	},
+	{
+		Name:        "rename_card",
+		Description: "Change a card's title, when the user asks.",
+		InputSchema: schema(`{"type":"object","properties":{
+			"id":{"type":"string","description":"Thread ID or short ID."},
+			"title":{"type":"string","description":"A few words."}},"required":["id","title"]}`),
 	},
 }
 
@@ -152,7 +186,7 @@ var todoSpecs = []agent.ToolSpec{
 	},
 	{
 		Name:        "update_todo",
-		Description: "Change a todo: its text, the threads that finish it, or whether it is done. Tick one off when the conversation or a thread update shows it's done.",
+		Description: "Change a todo: its text, the threads that finish it, or whether it is done. Tick one off when the conversation or a card shows it's done.",
 		InputSchema: schema(`{"type":"object","properties":{
 			"id":{"type":"string","description":"The todo's ID."},
 			"text":{"type":"string"},
@@ -236,6 +270,8 @@ func (o *Orchestrator) handleTool(ctx context.Context, threadID, name string, ra
 		MemoryID      int64             `json:"memory_id"`
 		Scratch       bool              `json:"scratch"`
 		On            *bool             `json:"on"`
+		Draft         bool              `json:"draft"`
+		How           string            `json:"how"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &a); err != nil {
@@ -296,12 +332,12 @@ func (o *Orchestrator) handleTool(ctx context.Context, threadID, name string, ra
 	case "spawn_thread":
 		var v core.ThreadView
 		if v, err = o.c.CreateWorker(ctx, core.WorkerSpec{Repo: a.Repo, Repos: a.Repos, Title: a.Title, Prompt: a.Prompt, Model: a.Model, Effort: a.Effort, Base: a.Base, Images: a.Images, Files: a.Files, Scratch: a.Scratch}); err == nil {
-			out = fmt.Sprintf("Started thread %s %q in %s (status: %s). You'll get a thread update when it finishes or needs input.",
+			out = fmt.Sprintf("Started card %s %q in %s (status: %s). It's on the user's board, where they follow it and talk to it; you don't hear when it finishes. Read it with get_thread when the user asks.",
 				short(v.ID), v.Title, repoList(v), v.Status)
 			if v.InPlace {
 				out += " It works directly in the folder, which isn't in git: no branch, diff or merge."
 			} else if v.Scratch {
-				out += " It's a scratch thread: when it finishes, report what it found or did; don't propose a merge."
+				out += " It's a scratch thread: nothing asks the user to land it."
 			}
 			if a.Todo != "" {
 				if err = o.linkTodo(a.Todo, v.ID); err != nil {
@@ -356,17 +392,65 @@ func (o *Orchestrator) handleTool(ctx context.Context, threadID, name string, ra
 				break
 			}
 			if v, err = o.c.SetScratchFromOrchestrator(v.ID, *a.On); err == nil {
-				out = fmt.Sprintf("%s is a scratch thread now: nothing asks the user to land it, and its merge card, if it had one, is gone. Report what it finds; don't propose a merge.", short(v.ID))
+				out = fmt.Sprintf("%s is a scratch thread now: nothing asks the user to land it.", short(v.ID))
 				if !v.Scratch {
-					out = fmt.Sprintf("%s is a normal thread again: when its work looks right, propose_merge it as usual.", short(v.ID))
+					out = fmt.Sprintf("%s is a normal thread again, to land when its work is right.", short(v.ID))
 				}
 			}
 		}
-	case "propose_merge":
+	case "review_card":
 		var v core.ThreadView
 		if v, err = worker(); err == nil {
-			if err = o.c.AddProposal(v.ID, a.Summary); err == nil {
-				out = "The user now sees a Merge card for " + short(v.ID) + "."
+			if err = o.c.ReviewCard(ctx, v.ID, a.Model); err == nil {
+				out = fmt.Sprintf("Reviewing %s; its findings go to its builder, and the user follows it on the card.", short(v.ID))
+			}
+		}
+	case "stop_card":
+		var v core.ThreadView
+		if v, err = worker(); err == nil {
+			if err = o.c.StopCard(ctx, v.ID); err == nil {
+				out = fmt.Sprintf("Stopped %s.", short(v.ID))
+			}
+		}
+	case "open_pr":
+		var v core.ThreadView
+		if v, err = worker(); err == nil {
+			var pr forge.PR
+			if pr, err = o.c.OpenPR(ctx, v.ID, a.Draft); err == nil {
+				out = fmt.Sprintf("Opened %s #%d for %s: %s", pr.Kind.Noun(), pr.Number, short(v.ID), pr.URL)
+			}
+		}
+	case "merge":
+		var v core.ThreadView
+		if v, err = worker(); err == nil {
+			if !v.CanMerge {
+				err = fmt.Errorf("%s can't merge now: it needs an open pull request that can merge, or a repository without a forge", short(v.ID))
+				break
+			}
+			if _, err = o.c.Merge(ctx, v.ID); err == nil {
+				out = fmt.Sprintf("Merging %s.", short(v.ID))
+			}
+		}
+	case "close_card":
+		var v core.ThreadView
+		if v, err = worker(); err == nil {
+			switch a.How {
+			case "done":
+				err = o.c.Done(ctx, v.ID)
+			case "discard":
+				err = o.c.Discard(ctx, v.ID)
+			default:
+				err = errors.New(`how is "done" or "discard"`)
+			}
+			if err == nil {
+				out = fmt.Sprintf("%s is in Done.", short(v.ID))
+			}
+		}
+	case "rename_card":
+		var v core.ThreadView
+		if v, err = worker(); err == nil {
+			if err = o.c.RenameCard(v.ID, a.Title); err == nil {
+				out = fmt.Sprintf("Renamed %s.", short(v.ID))
 			}
 		}
 	case "remember":
@@ -578,7 +662,7 @@ func statusText(t core.ThreadView) string {
 	}
 	if t.Status == core.StatusBackground {
 		s += " (not finished: its turn ended, but it waits on work it runs in the background, " +
-			core.DescribeBackground(t.Background) + "; it carries on when that ends, so don't propose landing yet)"
+			core.DescribeBackground(t.Background) + "; it carries on when that ends, so it isn't finished)"
 	} else if len(t.Background) > 0 {
 		s += " (also running in the background: " + core.DescribeBackground(t.Background) + ")"
 	}
@@ -588,7 +672,7 @@ func statusText(t core.ThreadView) string {
 	if t.InPlace {
 		s += " (works directly in a folder outside git: its edits are already in the user's files; nothing to review or merge)"
 	} else if t.Scratch {
-		s += " (a scratch thread: the user doesn't mean to land it; report what it found or did, and don't propose a merge)"
+		s += " (a scratch thread: the user doesn't mean to land it)"
 	}
 	if !t.DoneAt.IsZero() && t.Status != core.StatusDiscarded {
 		s += " (the user marked it done: it's out of their list, in Settings › History)"
@@ -596,10 +680,37 @@ func statusText(t core.ThreadView) string {
 	return s + ", updated " + ago(t.UpdatedAt)
 }
 
+// columnName is a board column as the user sees it.
+func columnName(col string) string {
+	switch col {
+	case core.CardColWorking:
+		return "Working"
+	case core.CardColYou:
+		return "Your turn"
+	case core.CardColWaiting:
+		return "Waiting"
+	case core.CardColDone:
+		return "Done"
+	}
+	return col
+}
+
 func (o *Orchestrator) describe(ctx context.Context, v core.ThreadView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Thread %s %q\n", v.ID, v.Title)
 	fmt.Fprintf(&b, "Status: %s\n", statusText(v))
+	if cs := v.Card; cs != nil && cs.Column != "" {
+		fmt.Fprintf(&b, "Board: %s (%s)\n", columnName(cs.Column), cs.Moved.Why)
+		if cs.Now != "" {
+			fmt.Fprintf(&b, "Doing now: %s\n", cs.Now)
+		}
+		if n := len(cs.Steps); n > 0 {
+			b.WriteString("Steps, oldest first:\n")
+			for _, st := range cs.Steps[max(0, n-12):] {
+				fmt.Fprintf(&b, "- %s\n", st.Text)
+			}
+		}
+	}
 	if v.InPlace {
 		fmt.Fprintf(&b, "Folder: %s (not in git; the thread edits it directly)\n", v.RepoPath)
 	} else {
@@ -609,7 +720,7 @@ func (o *Orchestrator) describe(ctx context.Context, v core.ThreadView) string {
 		fmt.Fprintf(&b, "Branch: %s (from %s)\n", v.Branch, v.BaseBranch)
 	}
 	if v.Scratch && !v.InPlace {
-		b.WriteString("Landing: none, it's a scratch thread: the user started it to try or test something and doesn't mean to land it. Report what it found or did; don't propose a merge.\n")
+		b.WriteString("Landing: none, it's a scratch thread: the user started it to try or test something and doesn't mean to land it.\n")
 	}
 	if v.ActualModel != "" || v.Model != "" {
 		m := v.ActualModel
@@ -651,7 +762,7 @@ func (o *Orchestrator) describe(ctx context.Context, v core.ThreadView) string {
 				b.WriteString("; failed: " + failedChecks(pr.Failed))
 			}
 		} else if p.CanOpenPR && !v.Scratch {
-			fmt.Fprintf(&b, "\n%sLanding: the user opens a %s from your merge proposal.", where, p.Forge.Noun())
+			fmt.Fprintf(&b, "\n%sLanding: ready for a %s (open_pr, when the user asks).", where, p.Forge.Noun())
 		}
 	}
 	b.WriteString("\n")

@@ -37,7 +37,7 @@ func TestShots(t *testing.T) {
 	typing := map[string]string{"search": "token"} // typed once the window is up
 	// The transcript scrolled up from its end, once the window is up.
 	scrollUp := map[string]string{
-		"tall-settings-models-prompts": "card-briefer-prompt",
+		"tall-settings-models-prompts": "card-reviewer-prompt",
 		"scrolled-up":                  "orch-transcript",
 		"scrolled-up-thread":           "thread-c3d4e5f6-forms-transcript",
 	}
@@ -58,7 +58,7 @@ func TestShots(t *testing.T) {
 	codeHover := map[string]int{"code-hover": 0}
 	codeCopy := map[string]int{"code-copied": 1}
 	// Elements clicked, by key, once the window is up.
-	clicking := map[string][]string{"merge-pill-menu": {"merge-pill-more-" + longReposID}}
+	clicking := map[string][]string{}
 	// Elements right-clicked, by key, once the window is up: their context menus.
 	rightClicking := map[string]string{"lightbox-menu": "lightbox-view"}
 	// The lightbox among three large screenshots, on the second, so that both arrows show.
@@ -72,18 +72,6 @@ func TestShots(t *testing.T) {
 			v := openViewer(paths[1], paths)
 			v.scale, v.x, v.y = zoom.scale, zoom.x, zoom.y
 			a.lightbox.Set(v)
-		}
-	}
-	// pill puts the merge pill's cards in the chat (mergePillBackend), the conversation moved past them,
-	// with its list open or not.
-	pill := func(cards []string, open bool) func(a *App, f *fakeBackend) {
-		return func(a *App, f *fakeBackend) {
-			g := mergePillBackend(cards, true)
-			f.threads, f.items, f.pending = g.threads, g.items, g.pending
-			a.setThreads(f.Threads())
-			a.pending.Set(map[string][]core.PendingQuestion{})
-			a.items = map[string]*ui.Signal[[]core.Item]{}
-			a.pillOpen.Set(open)
 		}
 	}
 	shots := []struct {
@@ -105,8 +93,6 @@ func TestShots(t *testing.T) {
 			a.setThreads(f.Threads())
 			a.openThread(th.ID, "conversation")
 		}},
-		{"repo-filter", func(a *App, f *fakeBackend) { a.navSel.Set("repo:/home/dev/code/api") }},
-		{"opening", func(a *App, f *fakeBackend) { a.openID.Set("c3d4e5f6-forms"); a.panelAnim.Set(0.35) }},
 		{"narrow-thread", func(a *App, f *fakeBackend) { a.openThread("c3d4e5f6-forms", "conversation") }},
 		{"settings", func(a *App, f *fakeBackend) { diffSplit.Set(false); a.settings.Set(true) }},
 		{"settings-remote", func(a *App, f *fakeBackend) {
@@ -293,17 +279,6 @@ func TestShots(t *testing.T) {
 		{"worker-steer", func(a *App, f *fakeBackend) { a.openThread("a1f3c9d2-oauth", "conversation") }},
 		// The merge pill: closed and open, with one card, three in mixed states and one in every state; a
 		// row's menu; beside an open thread; in a narrow and a compact window; on a phone.
-		{"merge-pill-one", pill([]string{formsID}, false)},
-		{"merge-pill-one-open", pill([]string{formsID}, true)},
-		{"merge-pill-three", pill(pillThree, false)},
-		{"merge-pill-three-open", pill(pillThree, true)},
-		{"merge-pill-many", pill(pillMany, false)},
-		{"merge-pill-many-open", pill(pillMany, true)},
-		{"merge-pill-menu", pill(pillThree, true)},
-		{"merge-pill-thread", func(a *App, f *fakeBackend) { pill(pillThree, true)(a, f); a.openThread(formsID, "conversation") }},
-		{"merge-pill-narrow", pill(pillThree, true)},
-		{"merge-pill-compact", pill(pillThree, true)},
-		{"merge-pill-none", pill(nil, false)},
 		// Solo's turn ended while a script it started runs on in the background: its chat says it waits on it.
 		{"solo-background", func(a *App, f *fakeBackend) {
 			soloOnBackground(f)
@@ -426,7 +401,6 @@ func TestShots(t *testing.T) {
 		{"multi-open", func(a *App, f *fakeBackend) { a.openThread("d1d2d3d4-export", "conversation") }},
 		{"multi-prs", func(a *App, f *fakeBackend) { a.openThread("e5e6e7e8-landing", "conversation") }},
 		{"multi-changes", func(a *App, f *fakeBackend) { diffSplit.Set(false); a.openThread("d1d2d3d4-export", "changes") }},
-		{"filter", func(a *App, f *fakeBackend) { a.railQuery.Set("audit"); a.openThread("c3d4e5f6-forms", "conversation") }},
 		{"search", func(a *App, f *fakeBackend) { a.palette.Set(true) }},
 		{"empty", nil},
 		// A heavy day, from busyBackend: many threads, several questions, a long chat with Solo.
@@ -435,9 +409,7 @@ func TestShots(t *testing.T) {
 		{"busy-question", func(a *App, f *fakeBackend) { a.openThread("b7e21a90-limit", "conversation") }},
 		// A phone: one pane at a time, switched in the title bar.
 		{"phone-main", func(a *App, f *fakeBackend) {}},
-		{"phone-threads", func(a *App, f *fakeBackend) { a.drawer.Set(true) }},
 		// The drawer with Claude's usage limits at its foot, in their one-line form.
-		{"phone-usage", func(a *App, f *fakeBackend) { f.rate = demoLimits(); a.rate.Set(f.rate); a.drawer.Set(true) }},
 		{"phone-usage-page", usagePage},
 		{"phone-thread", func(a *App, f *fakeBackend) { a.openThread("c3d4e5f6-forms", "conversation") }},
 		{"phone-changes", func(a *App, f *fakeBackend) { diffSplit.Set(false); a.openThread("c3d4e5f6-forms", "changes") }},
@@ -448,8 +420,6 @@ func TestShots(t *testing.T) {
 		{"phone-settings-branches", func(a *App, f *fakeBackend) { a.settingsTab = "branches"; a.settings.Set(true) }},
 		{"phone-palette", func(a *App, f *fakeBackend) { a.palette.Set(true) }},
 		{"phone-lightbox", gallery(viewer{})},
-		{"phone-merge-pill", pill(pillThree, false)},
-		{"phone-merge-pill-open", pill(pillMany, true)},
 		{"phone-empty", nil},
 		{"phone-solo-background", func(a *App, f *fakeBackend) {
 			soloOnBackground(f)
@@ -458,14 +428,15 @@ func TestShots(t *testing.T) {
 		{"phone-code", codeChat},
 		// The board: cards with briefs in every column; beside an open card; in a narrow window; on a phone.
 		{"board", boardDemo},
-		// A task being written, a task Solo is still placing, and the todos and usage at the foot of To do.
-		{"board-new-task", func(a *App, f *fakeBackend) {
+		// A task Solo is still placing, at the top of Working, and the todos and usage beside the chat.
+		{"board-adding", func(a *App, f *fakeBackend) {
 			f.rate = demoLimits()
 			a.rate.Set(f.rate)
 			boardDemo(a, f)
-			a.boardDraft.Set("The login test is flaky on CI, see the attached log @api")
 			a.adding.Set([]addingCard{{n: 1, text: "Make the settings page remember the last tab"}})
 		}},
+		// A card's review in its conversation, and the Review button's menu.
+		{"board-card-review", reviewCard},
 		{"board-thread", func(a *App, f *fakeBackend) { boardDemo(a, f); a.openThread("a1f3c9d2-oauth", "conversation") }},
 		{"board-narrow", boardDemo},
 		// Two cards collapsed to one line, and enough at work that the Working column scrolls.
@@ -475,8 +446,6 @@ func TestShots(t *testing.T) {
 			boardDemo(a, f)
 		}},
 		// Solo's chat in the thread panel's place beside the board.
-		{"board-solo", func(a *App, f *fakeBackend) { boardDemo(a, f); a.setBoardSolo(true) }},
-		{"board-solo-narrow", func(a *App, f *fakeBackend) { boardDemo(a, f); a.setBoardSolo(true) }},
 		{"board-card", func(a *App, f *fakeBackend) { boardDemo(a, f); a.openCard("c3d4e5f6-forms") }},
 		{"board-card-input", func(a *App, f *fakeBackend) { boardDemo(a, f); a.openCard("d9a8b7c6-flaky") }},
 		{"board-card-working", func(a *App, f *fakeBackend) { boardDemo(a, f); a.openCard("a1f3c9d2-oauth") }},
@@ -487,35 +456,14 @@ func TestShots(t *testing.T) {
 			builderOn(a, f, "c3d4e5f6-forms", "fable", "high")
 			a.openCard("c3d4e5f6-forms")
 		}},
-		// A review written a line at a time, as reviewers do, with the builder's screenshots under it.
-		{"board-card-shots", func(a *App, f *fakeBackend) {
-			boardDemo(a, f)
-			before, after := formScreenshots(t.TempDir())
-			for i := range f.threads {
-				if th := &f.threads[i]; th.ID == "c3d4e5f6-forms" {
-					th.Card.Review = "Settings now runs on the new `Form` components.\n\n" +
-						"✓ 6 files changed; all 214 web tests pass (I ran them).\n" +
-						"✓ The email field no longer covers Save; the builder's screenshots show it.\n" +
-						"⚠ The \"Danger zone\" section still uses an inline style."
-					th.Card.Shots = []core.CardShot{{Path: before, Alt: "Settings before"}, {Path: after, Alt: "Settings after"}}
-				}
-			}
-			a.setThreads(f.Threads())
-			a.openCard("c3d4e5f6-forms")
-		}},
+
 		// A card with a PR open in each of three repositories, one still running its checks.
-		{"board-card-pr", func(a *App, f *fakeBackend) { prCardDemo(a, f); a.openCard(prCardID) }},
-		{"board-card-history", func(a *App, f *fakeBackend) { boardDemo(a, f); a.openCard("c3d4e5f6-forms"); a.cardTab.Set("history") }},
 		// A card planning in the folder the user named: its worktree is made before the briefer reads.
-		{"board-card-planning", func(a *App, f *fakeBackend) { planningCard(a, f, false); a.openCard("e1e2e3e4-readme") }},
 		// A card that named no folder, planning: nothing is made yet, and its repositories are the ones
 		// the briefer has settled on so far.
-		{"board-card-deferred", func(a *App, f *fakeBackend) { planningCard(a, f, true); a.openCard("e1e2e3e4-readme") }},
-		{"board-deferred", func(a *App, f *fakeBackend) { planningCard(a, f, true) }},
 		{"phone-board-card", func(a *App, f *fakeBackend) { boardDemo(a, f); a.openCard("c3d4e5f6-forms") }},
 		// A card whose reviewer took the user's reply and ended its turn with a command still running in
 		// the background, which it waits on before the card moves on.
-		{"board-card-lead-waiting", func(a *App, f *fakeBackend) { leadWaitingCard(a, f); a.openCard("c3d4e5f6-forms") }},
 		// A card whose PR conflicts with its base branch: in Your turn, and open beside the board.
 		{"board-conflicts", conflictsDemo},
 		{"rail-conflicts", func(a *App, f *fakeBackend) {
@@ -526,11 +474,8 @@ func TestShots(t *testing.T) {
 		{"board-conflicts-open", func(a *App, f *fakeBackend) { conflictsDemo(a, f); a.openThread(conflictsID, "conversation") }},
 		// A card in three repositories: one MR merged and two in review (Landing), and two in review with
 		// the third repository's still to open (Your turn).
-		{"board-multi-merged", func(a *App, f *fakeBackend) { multiRepoCard(a, f, "merged") }},
-		{"board-multi-to-open", func(a *App, f *fakeBackend) { multiRepoCard(a, f, "mixed") }},
 		{"busy-board", boardDemo},
 		{"phone-board", boardDemo},
-		{"phone-board-solo", func(a *App, f *fakeBackend) { boardDemo(a, f); a.setBoardSolo(true) }},
 		{"phone-thinking", func(a *App, f *fakeBackend) {
 			soloWorking(f, nil)
 			a.setThreads(f.Threads())
@@ -860,45 +805,16 @@ func attachShot(t *testing.T, uploading bool) func(a *App, f *fakeBackend) {
 	}
 }
 
-// planningCard is the board with its README card planning: in the worktree of the folder the user
-// named, or, deferred, in no worktree yet, with the two repositories its briefer has chosen so far.
-func planningCard(a *App, f *fakeBackend, deferred bool) {
+// reviewCard is the board with the settings card open, its conversation ending in a review.
+func reviewCard(a *App, f *fakeBackend) {
 	boardDemo(a, f)
-	for i := range f.threads {
-		th := &f.threads[i]
-		if th.ID != "e1e2e3e4-readme" {
-			continue
-		}
-		th.Status = core.StatusIdle
-		if deferred {
-			th.Card.Deferred = true
-			th.HasWorktree, th.Dir, th.WorktreePath, th.Branch, th.BaseBranch, th.BaseCommit = false, "", "", "", "", ""
-			th.Parts = []core.PartView{
-				{Part: core.Part{Repo: "/home/dev/code/docs"}, Name: "docs", Changed: -1},
-				{Part: core.Part{Repo: "/home/dev/code/web"}, Name: "web", Changed: -1},
-			}
-			th.Changed = -1
-		} else {
-			th.HasWorktree, th.Dir, th.WorktreePath, th.Branch = true, "/tmp/wt/"+th.ID, "/tmp/wt/"+th.ID, "solo/e1e2e3e4"
-			th.Parts = []core.PartView{{Part: core.Part{Repo: th.RepoPath, Worktree: th.WorktreePath, Branch: th.Branch,
-				BaseBranch: "main", BaseCommit: "abc123"}, Name: "docs"}}
-		}
-	}
-	a.setThreads(f.Threads())
-}
-
-// leadWaitingCard is the board with the settings card's reviewer waiting on work it runs in the
-// background, after the user's reply.
-func leadWaitingCard(a *App, f *fakeBackend) {
-	boardDemo(a, f)
-	for i := range f.threads {
-		if th := &f.threads[i]; th.ID == "c3d4e5f6-forms" {
-			th.Status = core.StatusIdle
-			th.Card.Phase, th.Card.Waiting = core.CardReplying, true
-			th.Card.Ask, th.Card.AskAt = "Throw it up on my Cloudflare account", time.Now().Add(-3*time.Minute)
-		}
-	}
-	a.setThreads(f.Threads())
+	f.add("c3d4e5f6-forms", core.ItemReview, core.ReviewData{Model: "Opus", Saw: []string{"The task", "The diff", "The builder's last report"},
+		Summary: "Close; one real bug.", Findings: []core.ReviewFinding{
+			{Severity: core.ReviewMust, File: "settings/Profile.tsx", Line: 41, Text: "onChange drops the Form's validation errors, so a bad email saves silently."},
+			{Severity: core.ReviewShould, File: "settings/Notifications.tsx", Line: 88, Text: "The toggle group lost its aria-label."},
+			{Severity: core.ReviewNit, File: "form/index.ts", Text: "Still exports the unused LegacyField type."}}})
+	a.items = map[string]*ui.Signal[[]core.Item]{}
+	a.openCard("c3d4e5f6-forms")
 }
 
 // builderOn puts a thread on a model and effort, as a card's brief_builder does for one the user named.

@@ -118,8 +118,7 @@ func TestRouteCardWithoutTheModel(t *testing.T) {
 	}
 }
 
-// A card added without a folder starts from Solo's guess, and its briefer is told it is only a guess,
-// with the other repositories, before anything is made; its brief makes the worktree.
+// A card added without a folder starts from Solo's guess, made at once; its builder can fix it.
 func TestCardWithoutAFolder(t *testing.T) {
 	e := routeEnv(t, func(_ context.Context, req SummarizeRequest) (string, error) {
 		if req.System == routeSystem {
@@ -138,19 +137,16 @@ func TestCardWithoutAFolder(t *testing.T) {
 	if len(v.Parts) != 1 || v.Parts[0].Repo != e.dir("web") || v.Card == nil || !v.Card.Picked {
 		t.Fatalf("thread %+v, card %+v", v.Parts, v.Card)
 	}
-	v = waitCard(t, e.c, v.ID, reviewed)
-	items, _ := e.c.Items(ctx, v.Card.Lead, 0)
-	var told UserData
-	for _, it := range items {
-		if it.Kind == ItemUser {
-			it.Decode(&told)
-			break
-		}
+	v = waitCard(t, e.c, v.ID, settled)
+	if !v.HasWorktree || lastUserText(t, e, v.ID) != "write hello.txt hi there" {
+		t.Fatalf("card %+v, told %q", v.Card, lastUserText(t, e, v.ID))
 	}
-	for _, want := range []string{"Solo's guess is " + e.dir("web") + ", and it is only a guess", "- api: " + e.dir("api"),
-		"add_repo", "remove_repo", "worktrees are made when you brief"} {
-		if !strings.Contains(told.Text, want) {
-			t.Errorf("the briefer wasn't told %q:\n%s", want, told.Text)
+	e.c.mu.Lock()
+	note := e.c.pickedNote(e.c.threads[v.ID])
+	e.c.mu.Unlock()
+	for _, want := range []string{"Solo picked " + e.dir("web"), "only a guess", e.dir("api"), "add_repo", "remove_repo"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("the builder isn't told %q:\n%s", want, note)
 		}
 	}
 }

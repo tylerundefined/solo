@@ -49,6 +49,8 @@ type fakeBackend struct {
 	openedFor   []string          // "id repo" for each OpenPRFor, repo "" for all
 	readied     []string          // MarkReady
 	interrupted []string          // the threads Interrupt was asked to stop, in order
+	reviewed    []string          // "<thread> <model>" for each ReviewCard, in order
+	stopped     []string          // the cards StopCard was asked to stop, in order
 	created     []core.WorkerSpec // CreateWorker, in order
 	// createWait, when set, holds each CreateWorker until it is closed, as Solo picking a card's
 	// folders does; createErr is what it then fails with.
@@ -221,6 +223,18 @@ func (f *fakeBackend) Interrupt(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.interrupted = append(f.interrupted, id)
+	return nil
+}
+func (f *fakeBackend) ReviewCard(_ context.Context, id, model string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reviewed = append(f.reviewed, id+" "+model)
+	return nil
+}
+func (f *fakeBackend) StopCard(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = append(f.stopped, id)
 	return nil
 }
 func (f *fakeBackend) Answer(string, string, map[string]string) error { return nil }

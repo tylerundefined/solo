@@ -38,7 +38,7 @@ func TestConflictsStatus(t *testing.T) {
 		if got := statusLabel(th); got != "Merge conflicts" {
 			t.Errorf("failing %t: label %q", failing, got)
 		}
-		if got := boardColumn(th, false); got != colYou {
+		if got := boardColumn(th); got != colYou {
 			t.Errorf("failing %t: column %q", failing, got)
 		}
 		if !needsUser(th) {
@@ -51,11 +51,11 @@ func TestConflictsStatus(t *testing.T) {
 	// While its turn resolves them it is at work, and once the forge reads it clean it is in review.
 	th := checksThread(conflictsID, "Rename the audit columns", conflictsPR(99, false))
 	th.Status = core.StatusRunning
-	if s, col := shownStatus(th), boardColumn(th, false); s != core.StatusRunning || col != colWorking || needsUser(th) {
+	if s, col := shownStatus(th), boardColumn(th); s != core.StatusRunning || col != colWorking || needsUser(th) {
 		t.Errorf("resolving: shown %q, column %q, needs user %t", s, col, needsUser(th))
 	}
 	th = checksThread(conflictsID, "Rename the audit columns", checksPR(99, forge.CheckCounts{Total: 2, Pending: 2}))
-	if s, col := shownStatus(th), boardColumn(th, false); s != statusChecksRunning || col != colLanding {
+	if s, col := shownStatus(th), boardColumn(th); s != statusChecksRunning || col != colWaiting {
 		t.Errorf("resolved: shown %q, column %q", s, col)
 	}
 	// A scratch thread isn't meant to land: its conflicts don't need the user.
@@ -70,28 +70,18 @@ func TestConflictsStatus(t *testing.T) {
 	}
 }
 
-// On the board, a conflicting card shows in Your turn with a "Merge conflicts" chip, and in the rail
-// under Failed with its pull request's line.
-func TestConflictsOnBoardAndRail(t *testing.T) {
+// On the board, a conflicting card shows in Your turn, with its pull request.
+func TestConflictsOnBoard(t *testing.T) {
 	f := demoBackend()
 	f.threads = append(f.threads, checksThread(conflictsID, "Rename the audit columns", conflictsPR(99, false)))
 	a, u := newUI(t, f)
-	a.railQuery.Set("audit")
-	u.Settle()
-	if got := railGroupOf(t, u, conflictsID); got != "Failed" {
-		t.Errorf("in the rail under %q, want Failed", got)
-	}
-	if text := u.Get("card-" + conflictsID).Text(); !strings.Contains(text, "PR #99 · merge conflicts") {
-		t.Errorf("rail row says %q", text)
-	}
-
 	boardDemo(a, f)
 	u.Settle()
 	card, col := u.Get("card-"+conflictsID).Bounds(), u.Get("board-col-"+colYou).Bounds()
 	if card.X < col.X || card.X >= col.X+col.W {
 		t.Errorf("card at x %v, Your turn spans %v to %v", card.X, col.X, col.X+col.W)
 	}
-	if text := u.Get("card-" + conflictsID).Text(); !strings.Contains(text, "Merge conflicts") {
+	if text := u.Get("card-" + conflictsID).Text(); !strings.Contains(text, "PR #99") {
 		t.Errorf("card says %q", text)
 	}
 }

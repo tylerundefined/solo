@@ -42,12 +42,9 @@ func (a *App) modelPicker(ctx *ui.Context, v core.ThreadView) ui.Element {
 			label = o.Label
 		}
 	}
-	effortLabel := "Default effort"
-	if v.Effort != "" {
-		effortLabel = strings.ToUpper(v.Effort[:1]) + v.Effort[1:]
-	} else if cfg.WorkerEffort != "" {
-		effortLabel = strings.ToUpper(cfg.WorkerEffort[:1]) + cfg.WorkerEffort[1:]
-	}
+	// The effort it runs at: its own, else Settings', else Claude Code's default for the model.
+	def := cmp.Or(cfg.WorkerEffort, defaultEffort(model))
+	effortLabel := cmp.Or(effortName(cmp.Or(v.Effort, def)), "Default effort")
 	id, effort := v.ID, v.Effort
 	set := func(m, e string) {
 		a.run("Changing the model", func(ctx context.Context) error { return a.b.SetThreadModel(ctx, id, m, e) })
@@ -65,13 +62,9 @@ func (a *App) modelPicker(ctx *ui.Context, v core.ThreadView) ui.Element {
 				OnClick: func() { set(m, effort) }})
 		}
 		items = append(items, ui.MenuSeparator(), ui.MenuSection("Effort"))
-		for _, o := range effortChoices(models, model, effort) {
+		for _, o := range effortChoicesFrom(models, model, effort, def) {
 			e := o.Value
-			l := o.Label
-			if e == "" {
-				l = "Default (Settings)"
-			}
-			items = append(items, ui.MenuItem{Label: l, Check: ui.MenuCheckRadio, Checked: e == effort,
+			items = append(items, ui.MenuItem{Label: o.Label, Check: ui.MenuCheckRadio, Checked: e == effort,
 				OnClick: func() { set(model, e) }})
 		}
 		return items
@@ -188,17 +181,63 @@ func modelChoices(models []agent.ModelInfo, current string) []ui.Option[string] 
 	return out
 }
 
-// effortChoices are Default plus the effort levels the model takes.
+// claudeDefaultEffort is the effort Claude Code runs a model at when it is given none, by model alias
+// or ID. Claude Code doesn't report it, so it is kept here, as t3code keeps it in its model manifest.
+var claudeDefaultEffort = map[string]string{
+	"default": "medium", "opus": "medium", "claude-opus-5-5": "medium",
+	"sonnet": "high", "claude-sonnet-5-5": "high",
+	"fable": "medium", "claude-fable-5-2": "medium", "claude-fable-5-1": "medium", "claude-fable-5": "medium",
+	"haiku": "medium", "claude-haiku-5-5": "medium",
+	"claude-opus-5": "high", "claude-opus-4-8": "high", "claude-opus-4-7": "xhigh", "claude-opus-4-6": "high",
+	"claude-opus-4-5": "high", "claude-sonnet-5": "high", "claude-sonnet-4-6": "high",
+}
+
+// defaultEffort is the effort Claude Code gives the model by default, or "" when Solo doesn't know it.
+func defaultEffort(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	m, _, _ = strings.Cut(m, "[") // "sonnet[1m]"
+	return claudeDefaultEffort[m]
+}
+
+// effortName is an effort level as the pickers show it: "High".
+func effortName(level string) string {
+	if level == "" {
+		return ""
+	}
+	return strings.ToUpper(level[:1]) + level[1:]
+}
+
+// effortChoices are the effort levels the model takes, the one Claude Code uses by default marked
+// "(Default)": choosing it chooses none, and leaves it to Claude.
 func effortChoices(models []agent.ModelInfo, model, current string) []ui.Option[string] {
+	return effortChoicesFrom(models, model, current, defaultEffort(model))
+}
+
+// effortChoicesFrom is effortChoices with def as the level an empty effort stands for. A model whose
+// default isn't known (def "") gets a Default option of its own, as before.
+func effortChoicesFrom(models []agent.ModelInfo, model, current, def string) []ui.Option[string] {
 	levels := core.EffortLevels
 	for _, m := range models {
 		if m.Value == model && len(m.EffortLevels) > 0 {
 			levels = m.EffortLevels
 		}
 	}
-	out := []ui.Option[string]{{Value: "", Label: "Default"}}
+	if !slices.Contains(levels, def) {
+		def = ""
+	}
+	var out []ui.Option[string]
+	if def == "" {
+		out = append(out, ui.Option[string]{Value: "", Label: "Default"})
+	}
 	for _, l := range levels {
-		out = append(out, ui.Option[string]{Value: l, Label: strings.ToUpper(l[:1]) + l[1:]})
+		o := ui.Option[string]{Value: l, Label: effortName(l)}
+		if l == def {
+			o.Label += " (Default)"
+			if current != def { // the level chosen by name stays chosen by name
+				o.Value = ""
+			}
+		}
+		out = append(out, o)
 	}
 	if current != "" && !slices.Contains(levels, current) {
 		out = append(out, ui.Option[string]{Value: current, Label: current})
@@ -414,7 +453,7 @@ func settingBlock(ctx *ui.Context, title, help string, control ui.Element) ui.El
 // Widths of the model and effort pickers, shared by their column labels.
 const (
 	modelPickW  = 150
-	effortPickW = 110
+	effortPickW = 150 // room for "Medium (Default)"
 )
 
 // pickerHeads labels the model and effort columns over a section's pickers.
@@ -456,11 +495,8 @@ func (a *App) settingsDialog(ctx *ui.Context) ui.Element {
 		soloSession := ui.Local(ctx, "solo-session", fmt.Sprint(initial.SoloSessionTokens))
 		workerEffort := ui.Local(ctx, "worker-effort", initial.WorkerEffort)
 		namingEffort := ui.Local(ctx, "naming-effort", initial.NamingEffort)
-		briefModel := ui.Local(ctx, "card-brief-model", initial.CardBriefModel)
-		briefEffort := ui.Local(ctx, "card-brief-effort", initial.CardBriefEffort)
 		reviewModel := ui.Local(ctx, "card-review-model", initial.CardReviewModel)
 		reviewEffort := ui.Local(ctx, "card-review-effort", initial.CardReviewEffort)
-		briefPrompt := ui.Local(ctx, "card-brief-prompt", cmp.Or(initial.CardBriefPrompt, core.DefaultCardBrieferPrompt))
 		reviewPrompt := ui.Local(ctx, "card-review-prompt", cmp.Or(initial.CardReviewPrompt, core.DefaultCardReviewerPrompt))
 		branchRules := ui.Local(ctx, "branch-rules", initial.BranchRules)
 		repoRules := ui.Local(ctx, "repo-rules", maps.Clone(initial.RepoBranchRules))
@@ -494,9 +530,7 @@ func (a *App) settingsDialog(ctx *ui.Context) ui.Element {
 			s.OrchestratorModel, s.WorkerModel, s.NamingModel = orchModel.Get(), workerModel.Get(), namingModel.Get()
 			s.OrchestratorEffort, s.WorkerEffort, s.NamingEffort = orchEffort.Get(), workerEffort.Get(), namingEffort.Get()
 			s.SoloSessionTokens, _ = strconv.Atoi(soloSession.Get())
-			s.CardBriefModel, s.CardBriefEffort = briefModel.Get(), briefEffort.Get()
 			s.CardReviewModel, s.CardReviewEffort = reviewModel.Get(), reviewEffort.Get()
-			s.CardBriefPrompt = customPrompt(briefPrompt.Get(), core.DefaultCardBrieferPrompt)
 			s.CardReviewPrompt = customPrompt(reviewPrompt.Get(), core.DefaultCardReviewerPrompt)
 			s.BranchRules, s.RepoBranchRules = strings.TrimSpace(branchRules.Get()), repoRules.Get()
 			s.CommitRules = strings.TrimSpace(commitRules.Get())
@@ -542,9 +576,8 @@ func (a *App) settingsDialog(ctx *ui.Context) ui.Element {
 				s.OrchestratorModel, s.WorkerModel, s.NamingModel = snap.OrchestratorModel, snap.WorkerModel, snap.NamingModel
 				s.OrchestratorEffort, s.WorkerEffort, s.NamingEffort = snap.OrchestratorEffort, snap.WorkerEffort, snap.NamingEffort
 				s.SoloSessionTokens = snap.SoloSessionTokens
-				s.CardBriefModel, s.CardBriefEffort = snap.CardBriefModel, snap.CardBriefEffort
 				s.CardReviewModel, s.CardReviewEffort = snap.CardReviewModel, snap.CardReviewEffort
-				s.CardBriefPrompt, s.CardReviewPrompt = snap.CardBriefPrompt, snap.CardReviewPrompt
+				s.CardReviewPrompt = snap.CardReviewPrompt
 				s.BranchRules, s.RepoBranchRules = snap.BranchRules, snap.RepoBranchRules
 				s.CommitRules = snap.CommitRules
 				s.AutoMerge, s.MergeMethod, s.OnChecksFail = snap.AutoMerge, snap.MergeMethod, snap.OnChecksFail
@@ -705,13 +738,17 @@ func (a *App) settingsDialog(ctx *ui.Context) ui.Element {
 		helperPickers := func(name string, model, effort *ui.Signal[string]) ui.Element {
 			efforts := effortChoices(models, model.Get(), effort.Get())
 			for i := range efforts {
-				efforts[i].Label += " effort"
+				if l, ok := strings.CutSuffix(efforts[i].Label, " (Default)"); ok {
+					efforts[i].Label = l + " effort (Default)"
+				} else {
+					efforts[i].Label += " effort"
+				}
 			}
 			return ui.Div().Row().Gap(space2).
 				Child(ui.Select(model, modelChoices(models, model.Get())...).Width(ui.Px(modelPickW)).Label(name + " model")).
 				Child(ui.Select(effort, efforts...).Width(ui.Px(effortPickW + 30)).Label(name + " effort"))
 		}
-		// A card lead's model may be Solo's, whatever Solo's is at the time.
+		// A card review's model may be Solo's, whatever Solo's is at the time.
 		cardPickers := func(name string, model, effort *ui.Signal[string]) ui.Element {
 			choices := append([]ui.Option[string]{{Value: "", Label: "Same as Solo"}}, modelChoices(models, model.Get())...)
 			efforts := effortChoices(models, cmp.Or(model.Get(), orchModel.Get()), effort.Get())
@@ -726,15 +763,12 @@ func (a *App) settingsDialog(ctx *ui.Context) ui.Element {
 				Child(ui.Select(model, choices...).Width(ui.Px(modelPickW)).Label(name + " model")).
 				Child(ui.Select(effort, efforts...).Width(ui.Px(effortPickW)).Label(name + " effort"))
 		}
-		modelsTab := settingsPage(ctx, "Models", "Effort is how long a model thinks before it acts; Default leaves it to Claude. Changes apply to new sessions.",
+		modelsTab := settingsPage(ctx, "Models", "Effort is how long a model thinks before it acts; the level marked Default is the one Claude picks itself. Changes apply to new sessions.",
 			settingsSection(ctx, "Agents", "", pickerHeads(ctx),
-				settingRow(ctx, "Solo", "The lead agent you talk to. It plans, follows the threads and reviews their work.", pickers("Solo", orchModel, orchEffort)),
-				settingRow(ctx, "Threads", "The agents that do the work, one per task. Solo can pick another model when a task calls for it.", pickers("Threads", workerModel, workerEffort))),
-			settingsSection(ctx, "Board cards", "", pickerHeads(ctx),
-				settingRow(ctx, "Briefer", "Reads the code once and writes the thread's brief from your card. Medium effort is usually enough.", cardPickers("Briefer", briefModel, briefEffort)),
-				settingRow(ctx, "Reviewer", "Reviews the thread's work and writes what you read; takes your replies after that. Its own session, so a different model costs no re-reading.", cardPickers("Reviewer", reviewModel, reviewEffort))),
-			settingsSection(ctx, "Board card prompts", "", nil,
-				promptBlock(ctx, "Briefer prompt", "briefer", briefPrompt, core.DefaultCardBrieferPrompt),
+				settingRow(ctx, "Solo", "The assistant you chat with. It makes cards, answers about them and steers them when you ask.", pickers("Solo", orchModel, orchEffort)),
+				settingRow(ctx, "Builders", "The agent on each card, one per task. You or Solo can name another model for a card.", pickers("Builders", workerModel, workerEffort)),
+				settingRow(ctx, "Reviewer", "Reviews a card's work when you press Review: a fresh session that reads the diff, never the builder's conversation. Its findings go to the card. The Review button's menu picks another model for one review.", cardPickers("Reviewer", reviewModel, reviewEffort))),
+			settingsSection(ctx, "Review prompt", "", nil,
 				promptBlock(ctx, "Reviewer prompt", "reviewer", reviewPrompt, core.DefaultCardReviewerPrompt)),
 			settingsSection(ctx, "Long conversations", "", nil,
 				settingRow(ctx, "Fresh session for Solo after", "Solo moves to a new Claude session at this much context, with a recap and its memory; your chat stays whole. Longer keeps more detail, but every message uses more of your plan.",
@@ -1032,7 +1066,7 @@ func customPrompt(text, def string) string {
 
 // promptBlock edits a board card lead's prompt, starting from the default, with a way back to it.
 func promptBlock(ctx *ui.Context, title, role string, text *ui.Signal[string], def string) ui.Element {
-	help := "What the " + role + " is told. Whatever it says, the " + role + " has the tools that move the card (brief_builder, send_back, answer_builder, report). Changes apply when a card's session next starts."
+	help := "What the " + role + " is told. Whatever it says, it reports its findings with its review tool, and they go to the card. Changes apply to the next review."
 	area := ui.TextArea(text).Label(title).MinRows(6).MaxHeight(ui.Px(320)).Width(ui.Full).Key("card-" + role + "-prompt")
 	control := ui.Div().Column().Gap(space2).Child(area)
 	if customPrompt(text.Get(), def) != "" {

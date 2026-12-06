@@ -35,6 +35,14 @@ func newUIWith(t *testing.T, f *fakeBackend, setup func(*App)) (*App, *uitest.UI
 	return a, u
 }
 
+// wideChat gives Solo's chat most of a wide window, with the todos folded: for tests of what a
+// conversation shows, laid out as it was beside a rail.
+func wideChat(a *App) {
+	a.chatSize.Set(ui.Px(780))
+	folded := true
+	a.todoFold.Set(&folded)
+}
+
 // started waits until the app has read its backend for the first time. The app does that once its
 // window is up, off the UI thread, and a test that then changed what the backend or the app holds
 // would race it: a read that was late put back what the test had changed. Every test starts after it.
@@ -108,9 +116,9 @@ func TestOpenThreadIsToldToTheBackend(t *testing.T) {
 	f := demoBackend()
 	a, u := newUI(t, f)
 	u.Click("card-c3d4e5f6-forms")
-	u.WaitFor("the thread to open", func() bool { u.Frame(); return a.panelAnim.Peek() == 1 })
+	u.WaitFor("the card to open", func() bool { u.Frame(); return a.openID.Peek() != "" })
 	u.Frame()
-	u.ByRole(access.RoleButton, "Close thread").Click()
+	u.ByRole(access.RoleButton, "Close card").Click()
 	u.WaitFor("the thread to close", func() bool { u.Frame(); return a.openID.Peek() == "" })
 	u.Frame()
 	f.mu.Lock()
@@ -128,32 +136,20 @@ func TestQuestionOptionAnswers(t *testing.T) {
 	}
 }
 
-func TestRailDoneButtonMarksDone(t *testing.T) {
-	f := demoBackend()
-	a, u := newUI(t, f)
-	a.railQuery.Set("uploads are logged") // keep its row on screen
-	u.Frame()
-	u.ByRole(access.RoleButton, "Mark “Find where uploads are logged” done").Click()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if th, _ := f.Thread("a0b1c2d3-audit"); !th.DoneAt.IsZero() {
-			if a.openID.Peek() != "" {
-				t.Fatalf("the click also opened %q", a.openID.Peek())
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("not marked done")
-}
-
+// A card that comes to the user's turn is a notification, saying why: here, its question.
 func TestNotifiesWhenAThreadNeedsYou(t *testing.T) {
 	f := demoBackend()
+	setThread(f, "b7e21a90-limit", func(th *core.ThreadView) {
+		th.Card = &core.CardState{Column: core.CardColYou, Moved: core.CardMove{Why: "Asked a question"}}
+	})
+	setThread(f, "d9a8b7c6-flaky", func(th *core.ThreadView) {
+		th.Card = &core.CardState{Column: core.CardColYou, Moved: core.CardMove{Why: "Failed"}}
+	})
 	a, u := newUI(t, f)
 	got := make(chan Notification, 4)
 	a.Notify = func(n Notification) { got <- n }
 	a.focused = func() bool { return false }
-	a.notifyChange(core.Change{Kind: core.ChangeThread, ThreadID: "b7e21a90-limit", PrevStatus: core.StatusRunning, Status: core.StatusWaiting})
+	a.notifyChange(core.Change{Kind: core.ChangeThread, ThreadID: "b7e21a90-limit", PrevStatus: core.StatusRunning, Status: core.StatusWaiting, CardTo: core.CardColYou})
 	u.Frame()
 	select {
 	case n := <-got:
@@ -166,11 +162,11 @@ func TestNotifiesWhenAThreadNeedsYou(t *testing.T) {
 
 	// Not while Solo is in front, and not when Settings turns them off.
 	a.focused = func() bool { return true }
-	a.notifyChange(core.Change{Kind: core.ChangeThread, ThreadID: "d9a8b7c6-flaky", PrevStatus: core.StatusRunning, Status: core.StatusFailed})
+	a.notifyChange(core.Change{Kind: core.ChangeThread, ThreadID: "d9a8b7c6-flaky", PrevStatus: core.StatusRunning, Status: core.StatusFailed, CardTo: core.CardColYou})
 	u.Frame() // the check runs on the UI thread
 	a.focused = func() bool { return false }
 	f.settings.NoNotifications = true
-	a.notifyChange(core.Change{Kind: core.ChangeThread, ThreadID: "d9a8b7c6-flaky", PrevStatus: core.StatusRunning, Status: core.StatusFailed})
+	a.notifyChange(core.Change{Kind: core.ChangeThread, ThreadID: "d9a8b7c6-flaky", PrevStatus: core.StatusRunning, Status: core.StatusFailed, CardTo: core.CardColYou})
 	u.Frame()
 	select {
 	case n := <-got:

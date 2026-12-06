@@ -149,7 +149,7 @@ func (a *App) modelChooser(ctx *ui.Context, l setupLayout, models []agent.ModelI
 		ui.Div().Column().Gap(space3).
 			Child(ui.Div().Row().Wrap().Align(ui.Center).Gap(space2).
 				Child(sectionLabel(ctx, "Effort")).
-				Child(ui.Div().Tooltip("How long the model thinks before it acts. Default leaves it to Claude.").
+				Child(ui.Div().Tooltip("How long the model thinks before it acts. The level marked Default is the one Claude picks itself.").
 					Child(caption(ctx, "Higher thinks longer: more careful, but slower.")))).
 			Child(ui.Div().Row().Child(effortControl))).
 		Key("models-" + r.key)

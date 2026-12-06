@@ -201,7 +201,6 @@ func (a *App) finishSetup() {
 // startSetup shows the setup again from its start (Settings › General).
 func (a *App) startSetup() {
 	a.settings.Set(false)
-	a.drawer.Set(false)
 	if a.openID.Peek() != "" {
 		a.closeThread()
 	}

@@ -2,91 +2,107 @@
 
 package core
 
-// Merge conflicts on a board card's pull request. Solo's conversation hears nothing about cards, so the
-// card handles them itself: its builder is briefed to merge the base branch in and resolve them, Solo
-// pushes the commits when its turn ends, and the reviewer checks the merge and updates its review. It
-// happens once per conflict (the PRConflicts event): a builder that couldn't resolve them leaves the
-// card in Your turn with the reviewer's review, for the user.
+// Trouble on a card's pull request: merge conflicts with its base, or failed checks. Solo's chat hears
+// nothing about cards, so the card handles them itself (unless Settings.OnChecksFail is ChecksNotify,
+// where the card waits in Your turn for the user): its builder is asked to merge the base in and resolve
+// the conflicts, or to fix the checks, and Solo pushes its commits when its turn ends. A card at work
+// is asked when its turn ends. It is asked once per trouble: a builder that couldn't fix it leaves the
+// card in Your turn.
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/tyler-builds/solo/internal/forge"
 )
 
-// cardConflicts acts on a PRConflicts event on a thread: for a card's builder, it hands the conflicts
-// to the builder now when the card waits on the user's review, or else marks them for the next plain
-// review (leadDone). Nothing for a plain thread, whose conflicts go to Solo, or with Settings at
-// ChecksNotify, where the user handles them.
-func (c *Core) cardConflicts(id string) {
+// cardPRTrouble acts on conflicts or failed checks on a card's pull request (from pr.go, or at the end
+// of its builder's turn): it hands them to the builder now, unless the card is at work, the user handles
+// them, or the builder just tried.
+func (c *Core) cardPRTrouble(id string) {
 	if c.Settings().OnChecksFail == ChecksNotify {
 		return
 	}
 	c.mu.Lock()
-	b, lead, cs := c.cardOfLocked(id)
-	if b == nil || lead == nil || cs == nil || b != c.threads[id] || b.cardOver || cs.Conflicts == CardConflictsResolving {
+	b := c.threads[id]
+	if b == nil || !b.isCardBuilder() || b.cardOver || Finished(b.row.Status) || !b.row.DoneAt.IsZero() {
 		c.mu.Unlock()
 		return
 	}
-	if cs.Phase != CardReview || cs.Need != BriefNeedReview || b.inTurn || Active(b.row.Status) {
-		// At work, or waiting on the user's answer: the builder can't be sent anything now.
-		cs.Conflicts = CardConflictsWaiting
-		c.setCardLocked(b, *cs)
+	cs := b.card()
+	if cs == nil || cs.Reviewer != "" || b.inTurn || Active(b.row.Status) || b.row.Status == StatusQueued || b.resolving {
 		c.mu.Unlock()
-		return
+		return // at work: asked when its turn ends
 	}
-	text := c.resolveLocked(b, cs)
-	c.mu.Unlock()
-	c.sendResolve(id, text)
-}
-
-// conflictsAfterReview acts on a review the lead just wrote (r) when the card has conflicts waiting
-// (CardConflictsWaiting): a plain review with a pull request that still conflicts hands them to the
-// builder at once, keeping the review for after its turn without announcing it (it would show the
-// user a card that goes straight back to work). A review that needs the user's answer keeps them
-// waiting for the next; once no pull request conflicts, the mark goes. true when the builder was sent.
-func (c *Core) conflictsAfterReview(builderID string, r leadReply) bool {
-	c.mu.Lock()
-	b, _, cs := c.cardOfLocked(builderID)
-	if b == nil || cs == nil || cs.Conflicts != CardConflictsWaiting || b.cardOver {
+	if b.row.Status == StatusInterrupted || b.row.Status == StatusFailed {
 		c.mu.Unlock()
-		return false
+		return // the user stopped it, or it failed: the card waits on them
 	}
-	if len(conflictingParts(b)) == 0 {
-		cs.Conflicts = ""
-		c.setCardLocked(b, *cs)
+	text, kind := prTroubleBrief(b)
+	if text == "" || cs.Conflicts == kind {
 		c.mu.Unlock()
-		return false
+		return // nothing wrong, or it just tried
 	}
-	if r.need != BriefNeedReview || c.settings.OnChecksFail == ChecksNotify {
-		c.mu.Unlock()
-		return false
-	}
-	cs.setReview(r.need, r.body)
-	text := c.resolveLocked(b, cs)
-	c.mu.Unlock()
-	c.sendResolve(builderID, text)
-	return true
-}
-
-// resolveLocked readies a card for its builder's conflicts round, saving it at CardBuilding so nothing
-// else starts the builder meanwhile, and returns the builder's instructions. Rounds start over, so the
-// reviewer can send it back if the resolution is wrong. Call with c.mu held.
-func (c *Core) resolveLocked(b *thread, cs *CardState) string {
-	text := resolveBrief(b)
-	cs.Phase, cs.Brief, cs.Rounds, cs.Conflicts = CardBuilding, text, 0, CardConflictsResolving
+	cs.Conflicts = kind
 	c.setCardLocked(b, *cs)
-	return text
+	c.mu.Unlock()
+	what := "resolve the conflicts"
+	if kind == cardTroubleChecks {
+		what = "fix the failed checks"
+	}
+	c.addNotice(id, "info", "Solo asked the builder to "+what+".")
+	c.updateCard(id, func(cs *CardState) { cs.addStep("Asked to "+what, CardBySolo) })
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := c.SendSynthetic(ctx, id, text); err != nil {
+			c.addNotice(id, "error", "Solo couldn't ask the builder to "+what+": "+err.Error())
+		}
+	}()
 }
 
-// sendResolve tells the user's thread and hands the builder its conflicts round, without waiting on
-// it: the event that started it comes from the poller, which mustn't block on a message.
-func (c *Core) sendResolve(builderID, text string) {
-	if v, ok := c.Thread(builderID); ok {
-		c.notify(Change{Kind: ChangeThread, ThreadID: builderID, PrevStatus: v.Status, Status: v.Status})
+// What a card's builder was last asked to fix on its pull request (CardState.Conflicts).
+const cardTroubleChecks = "checks"
+
+// prTroubleBrief is a builder's instructions for its pull requests' trouble, and which it is
+// (CardConflictsResolving or cardTroubleChecks): conflicts first, as merging the base in runs the checks
+// again. "" when there is none. Call with c.mu held.
+func prTroubleBrief(b *thread) (string, string) {
+	multi := len(b.parts) > 1
+	noun := func(p *part) string {
+		n := fmt.Sprintf("%s #%d", p.PR.Kind.Noun(), p.PR.Number)
+		if multi {
+			n = fmt.Sprintf("%s's %s (your worktree %s)", filepath.Base(p.Repo), n, p.Worktree)
+		}
+		return n
 	}
-	c.addNotice(builderID, "info", "Solo asked the builder to resolve the conflicts.")
-	go c.toBuilder(builderID, text, nil)
+	var w strings.Builder
+	if ps := conflictingParts(b); len(ps) > 0 {
+		for _, p := range ps {
+			with, merge := ConflictsBase(p.BaseBranch, p.PR)
+			fmt.Fprintf(&w, "Your pull request %s conflicts with %s and can't merge. Resolve it: %s.\n", noun(p), with, ResolveSteps(merge))
+		}
+		w.WriteString("Don't push or merge the pull request: Solo pushes your commits when your turn ends. " +
+			"Then report briefly what conflicted and how you resolved each one.")
+		return w.String(), CardConflictsResolving
+	}
+	for _, p := range b.parts {
+		if p.prOpen() && p.PR.Checks == forge.ChecksFailing {
+			read := "gh pr checks"
+			if p.PR.Kind == forge.GitLab {
+				read = "glab ci view"
+			}
+			fmt.Fprintf(&w, "Checks failed on your pull request %s: %s. Read the failures (%s) and fix them, then commit.\n", noun(p), checkNames(p.PR.Failed), read)
+		}
+	}
+	if w.Len() == 0 {
+		return "", ""
+	}
+	w.WriteString("Don't push or merge the pull request: Solo pushes your commits when your turn ends. Then report briefly what failed and what you changed.")
+	return w.String(), cardTroubleChecks
 }
 
 // conflictingParts are a thread's parts whose open pull request conflicts with its base. Call with
@@ -99,52 +115,4 @@ func conflictingParts(t *thread) []*part {
 		}
 	}
 	return out
-}
-
-// resolveBrief is a builder's instructions for resolving its pull requests' conflicts. Call with c.mu
-// held.
-func resolveBrief(b *thread) string {
-	ps := conflictingParts(b)
-	var w strings.Builder
-	multi := len(b.parts) > 1
-	for _, p := range ps {
-		with, merge := ConflictsBase(p.BaseBranch, p.PR)
-		noun := fmt.Sprintf("%s #%d", p.PR.Kind.Noun(), p.PR.Number)
-		if multi {
-			noun = fmt.Sprintf("%s's %s (your worktree %s)", filepath.Base(p.Repo), noun, p.Worktree)
-		}
-		fmt.Fprintf(&w, "Your pull request %s conflicts with %s and can't merge. Resolve it: %s.\n", noun, with, ResolveSteps(merge))
-	}
-	w.WriteString("Don't push or merge the pull request: Solo pushes your commits when your turn ends. " +
-		"Then report briefly what conflicted and how you resolved each one.")
-	return w.String()
-}
-
-// resolvedNote tells the reviewer that the builder's turn was a conflicts round, which nobody asked for,
-// so it checks the merge and keeps its review of the user's request. Call with c.mu held.
-func resolvedNote(b *thread) string {
-	ps := conflictingParts(b)
-	if len(ps) == 0 { // read clean already: name the open ones
-		for _, p := range b.parts {
-			if p.prOpen() {
-				ps = append(ps, p)
-			}
-		}
-	}
-	var what []string
-	for _, p := range ps {
-		with, _ := ConflictsBase(p.BaseBranch, p.PR)
-		s := fmt.Sprintf("%s #%d", p.PR.Kind.Noun(), p.PR.Number)
-		if len(b.parts) > 1 {
-			s = filepath.Base(p.Repo) + "'s " + s
-		}
-		what = append(what, s+" conflicted with "+with)
-	}
-	if len(what) == 0 {
-		what = []string{"its pull request conflicted with its base branch"}
-	}
-	return fmt.Sprintf("This round was automatic, not the user's: %s, and the builder merged the base in to resolve it. "+
-		"Check the merge kept both sides' changes working and that the checks pass. "+
-		"Your review updates your last one: the outcome of what the user asked still stands, now with the conflicts resolved; "+
-		"don't replace it with a review of the merge alone.\n", strings.Join(what, "; "))
 }

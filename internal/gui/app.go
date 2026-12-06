@@ -1,5 +1,5 @@
-// Package gui is Solo's desktop UI, built with jamb: a sidebar of repositories, the orchestrator chat in
-// the middle, and the threads in a rail on the right. A thread opens in a drawer.
+// Package gui is Solo's desktop UI, built with jamb: one screen with the user's todos and Solo's chat
+// on the left and the board of cards on the right. A card opens over the columns beside its own.
 package gui
 
 import (
@@ -30,8 +30,8 @@ const (
 	railWidth       = 320
 	railWidthNarrow = 248 // below narrowWindow, so the chat and a thread still fit side by side
 	narrowWindow    = 1200
-	// Below compactWindow, as on a phone, there is room for one conversation at a time: Solo's, or
-	// the open thread's. The threads are in a drawer (see compactCenter and threadsDrawer).
+	// Below compactWindow, as on a phone, there is room for one thing at a time: Solo's chat, the
+	// board, or the open card (see compactCenter).
 	compactWindow = 700
 	defaultItems  = 400 // transcript items loaded per thread (see App.ItemLimit)
 	// touchZoom scales the UI on a touchscreen (App.Touch): the desktop's 13 px text and 28 px buttons
@@ -54,46 +54,41 @@ type App struct {
 	todos   *ui.Signal[[]core.Todo] // the open todos
 	// todoFold is whether the user folded the To do list (true) or opened it (false); nil until they
 	// pick, which leaves it to the window: folded in a compact one (see todosFolded).
-	todoFold  *ui.Signal[*bool]
-	repos     *ui.Signal[[]string]
-	plain     *ui.Signal[[]string]                          // searched folders that aren't in git
-	rate      *ui.Signal[[]agent.Event]                     // the latest of each usage limit (usage.go)
-	pending   *ui.Signal[map[string][]core.PendingQuestion] // worker questions, by thread
-	secrets   *ui.Signal[[]core.SecretInfo]                 // the secrets kept for agents (api.Secrets), names only
-	navSel    *ui.Signal[string]                            // sidebar: "orchestrator" or "repo:<path>"
-	drawer    *ui.Signal[bool]                              // a compact window's drawer of threads is open
-	compact   bool                                          // the window is compact, as of its last render (UI thread only)
-	openID    *ui.Signal[string]                            // the thread in the side panel
-	doneHover *ui.Signal[string]                            // the Done card under the pointer (board.go)
-	cardOpen  *ui.Signal[string]                            // the board card open over the board (cardview.go)
-	cardTab   *ui.Signal[string]                            // the open card's tab: outcome, history or changes
-	openTab   *ui.Signal[string]
-	cfg       *ui.Signal[core.Settings]
+	todoFold     *ui.Signal[*bool]
+	repos        *ui.Signal[[]string]
+	plain        *ui.Signal[[]string]                          // searched folders that aren't in git
+	rate         *ui.Signal[[]agent.Event]                     // the latest of each usage limit (usage.go)
+	pending      *ui.Signal[map[string][]core.PendingQuestion] // worker questions, by thread
+	secrets      *ui.Signal[[]core.SecretInfo]                 // the secrets kept for agents (api.Secrets), names only
+	navSel       *ui.Signal[string]                            // sidebar: "orchestrator" or "repo:<path>"
+	compactBoard *ui.Signal[bool]                              // a compact window shows the board, not Solo's chat
+	compact      bool                                          // the window is compact, as of its last render (UI thread only)
+	openID       *ui.Signal[string]                            // the open card
+	openCol      *ui.Signal[string]                            // the column the open card opened beside (cardview.go)
+	boardW       *ui.Signal[float32]                           // the board's width, as last laid out
+	chatSize     *ui.Signal[ui.Length]                         // the left pane's width: todos and Solo's chat
+	doneHover    *ui.Signal[string]                            // the Done card under the pointer (board.go)
+	openTab      *ui.Signal[string]
+	cfg          *ui.Signal[core.Settings]
 	// The thread panel's share of the center, which the user can drag, and its open/close animation.
-	panelSize   *ui.Signal[ui.Length]
-	panelAnim   *ui.Signal[float32] // 0 closed … 1 open
-	panelGoal   float32             // the size, in percent, the panel opens to
-	animStop    func()
-	boardSolo   *ui.Signal[bool] // on the board, the panel holds Solo's chat, for this session only (boardsolo.go)
-	settings    *ui.Signal[bool]
-	usageOpen   *ui.Signal[bool] // the Usage page is open (usagepage.go)
-	confirm     *ui.Signal[*confirmation]
-	palette     *ui.Signal[bool]
-	built       map[string]bool // transcript rows that are built, by scope/key (UI thread only)
-	builtVer    *ui.Signal[int]
-	orchDraft   *ui.Signal[string] // the message being written to Solo
-	orchWriting *ui.Computed[bool] // whether orchDraft has text: it changes on the first key, not each one
-	orchFocus   *ui.FocusHandle
-	foldedAsks  *ui.Signal[map[string]bool] // pinned questions the user folded, by tool-use ID
-	askOpen     *ui.Signal[string]          // the pinned question the user last opened, by tool-use ID
-	// The merge pill's list of open merge cards is open (mergepill.go); pillFocus is the pill's focus.
-	pillOpen        *ui.Signal[bool]
-	pillFocus       *ui.FocusHandle
+	panelSize       *ui.Signal[ui.Length]
+	panelAnim       *ui.Signal[float32] // 0 closed … 1 open
+	panelGoal       float32             // the size, in percent, the panel opens to
+	animStop        func()
+	settings        *ui.Signal[bool]
+	usageOpen       *ui.Signal[bool] // the Usage page is open (usagepage.go)
+	confirm         *ui.Signal[*confirmation]
+	palette         *ui.Signal[bool]
+	built           map[string]bool // transcript rows that are built, by scope/key (UI thread only)
+	builtVer        *ui.Signal[int]
+	orchDraft       *ui.Signal[string] // the message being written to Solo
+	orchWriting     *ui.Computed[bool] // whether orchDraft has text: it changes on the first key, not each one
+	orchFocus       *ui.FocusHandle
+	foldedAsks      *ui.Signal[map[string]bool] // pinned questions the user folded, by tool-use ID
+	askOpen         *ui.Signal[string]          // the pinned question the user last opened, by tool-use ID
 	lightbox        *ui.Signal[viewer]          // the image shown full size, if any (lightbox.go)
 	settingsTab     string                      // the tab Settings opens on
 	orchAttachments *ui.Signal[[]attachment]    // files attached to the message being written to Solo
-	boardDraft      *ui.Signal[string]          // the board's new task, being written (board.go)
-	boardAtts       *ui.Signal[[]attachment]    // the files attached to it
 	adding          *ui.Signal[[]addingCard]    // tasks added to the board that Solo is still placing
 	addingSeq       int                         // numbers the adding cards (UI thread only)
 	busy            *ui.Signal[map[string]bool] // threads with a landing action under way (merge, open PR)
@@ -118,9 +113,6 @@ type App struct {
 	remoteTicking bool // the countdown's timer is running (UI thread only)
 	// needsUser counts the open threads that wait on the user.
 	needsUser *ui.Computed[int]
-	// briefSeen is the brief each board card showed when the user last had its thread open (board.go).
-	// UI thread only.
-	briefSeen map[string]time.Time
 
 	// Quotes waiting for each conversation's next message, and the threads' composers, for focusing
 	// them when a quote is added (quote.go). UI thread only.
@@ -215,17 +207,17 @@ func New(b Backend) *App {
 		pending:         ui.NewSignal(loadPending(b, b.Threads())),
 		secrets:         ui.NewSignal(loadSecrets(b)),
 		navSel:          ui.NewSignal("orchestrator"),
-		drawer:          ui.NewSignal(false),
+		compactBoard:    ui.NewSignal(false),
 		openID:          ui.NewSignal(""),
+		openCol:         ui.NewSignal(core.CardColWorking),
+		boardW:          ui.NewSignal[float32](0),
+		chatSize:        ui.NewSignal(ui.Px(456)),
 		doneHover:       ui.NewSignal(""),
-		cardOpen:        ui.NewSignal(""),
-		cardTab:         ui.NewSignal("outcome"),
 		openTab:         ui.NewSignal("conversation"),
 		cfg:             ui.NewSignal(b.Settings()),
 		panelSize:       ui.NewSignal(ui.Percent(50)),
 		panelAnim:       ui.NewSignal[float32](0),
 		panelGoal:       50,
-		boardSolo:       ui.NewSignal(false),
 		settings:        ui.NewSignal(false),
 		usageOpen:       ui.NewSignal(false),
 		confirm:         ui.NewSignal[*confirmation](nil),
@@ -235,12 +227,8 @@ func New(b Backend) *App {
 		orchFocus:       ui.NewFocusHandle(),
 		foldedAsks:      ui.NewSignal(map[string]bool{}),
 		askOpen:         ui.NewSignal(""),
-		pillOpen:        ui.NewSignal(false),
-		pillFocus:       ui.NewFocusHandle(),
 		lightbox:        ui.NewSignal(viewer{}),
 		orchAttachments: ui.NewSignal([]attachment(nil)),
-		boardDraft:      ui.NewSignal(""),
-		boardAtts:       ui.NewSignal([]attachment(nil)),
 		adding:          ui.NewSignal([]addingCard(nil)),
 		busy:            ui.NewSignal(map[string]bool{}),
 		railQuery:       ui.NewSignal(""),
@@ -764,13 +752,9 @@ func (a *App) Root(ctx *ui.Context) ui.Element {
 			Child(ui.Component(a.center))).
 		Child(ui.Component(a.settingsDialog)).
 		Child(ui.Component(a.usageDialog)).
-		Child(ui.Component(a.cardOverlay)).
 		Child(ui.Component(a.confirmDialog)).
 		Child(ui.Component(a.lightboxDialog)).
 		Child(ui.Component(a.focusWatch)).
-		Child(ui.Component(a.threadsDrawer)).
-		Child(ui.Component(a.boardSoloDrawer)).
-		Child(ui.Component(a.boardWatch)).
 		Child(palette).
 		Child(ui.Toaster().Key("toaster"))
 }
@@ -801,10 +785,6 @@ func (a *App) titleBar(ctx *ui.Context) ui.Element {
 	if u := a.updateButton(ctx); u != nil {
 		trailing = append(trailing, u)
 	}
-	if a.cfg.Get().Board {
-		trailing = append(trailing, ui.Component(a.boardSoloToggle))
-	}
-	trailing = append(trailing, a.viewToggle(ctx))
 	trailing = append(trailing, ui.IconButton(icons.Settings).Ghost().Small().Label("Settings").Tooltip("Settings").
 		Key("open-settings").OnClick(func() { a.settings.Set(true) }))
 	return ui.TitleBar().Height(ui.Px(40)).
@@ -816,25 +796,10 @@ func (a *App) titleBar(ctx *ui.Context) ui.Element {
 		Trailing(trailing...)
 }
 
-// compactBar is the one bar of a compact window: the button that opens the drawer of threads, then
-// what the window shows, Solo or the open thread, and for a thread the button that closes it. It is
-// the window's title bar, so a desktop window drags by it and has its own buttons at its end.
+// compactBar is the one bar of a compact window: what the window shows, Solo's chat or the board (a
+// switch between them), or the open card with the button that closes it. It is the window's title bar,
+// so a desktop window drags by it and has its own buttons at its end.
 func (a *App) compactBar(ctx *ui.Context) ui.Element {
-	t := ctx.Theme()
-	needs := a.needsUser.Get() // a count, so the bar renders again when it changes, not when any thread does
-	label := "Threads"
-	if needs > 0 {
-		label = fmt.Sprintf("Threads: %d need you", needs)
-	}
-	menu := ui.Div().Row().Align(ui.Center).Shrink(0).
-		Child(ui.IconButton(icons.Menu).Ghost().Label(label).Key("open-drawer").
-			OnClick(func() { a.drawer.Set(true) }))
-	if needs > 0 {
-		// How many threads need the user, by the button that lists them.
-		menu = menu.Child(ui.Div().Row().Align(ui.Center).Justify(ui.Center).MinWidth(ui.Px(18)).Height(ui.Px(18)).
-			PaddingX(5).Radius(999).Background(t.Warning).AccessHidden().
-			Child(ui.Text(fmt.Sprint(needs)).FontSize(11).Semibold().TextColor(t.Background)))
-	}
 	title := ui.Div().Row().Align(ui.Center).Gap(space2).Shrink(1).MinWidth(ui.Px(0))
 	var trailing []ui.Element
 	if th, ok := a.thread(a.openID.Get()); ok && a.openID.Get() != "" {
@@ -842,72 +807,30 @@ func (a *App) compactBar(ctx *ui.Context) ui.Element {
 			Child(statusMark(ctx, shownStatus(th)).Tooltip(statusLabel(th))).
 			Child(ui.Div().Shrink(1).MinWidth(ui.Px(0)).ContextMenu(func() []ui.MenuItem { return a.folderMenu(th) }).
 				Child(ui.Text(th.Title).FontSize(14).Semibold().Truncate()))
-		trailing = append(trailing, ui.IconButton(icons.X).Ghost().Label("Close thread").Key("thread-close").
+		trailing = append(trailing, ui.IconButton(icons.X).Ghost().Label("Close card").Key("thread-close").
 			OnClick(a.closeThread))
-	} else if a.cfg.Get().Board {
-		title = title.
-			Child(brandMark(20)).
-			Child(ui.Text("Board").FontSize(14).Semibold().NoWrap())
-		trailing = append(trailing, ui.Component(a.boardSoloToggle), a.viewToggle(ctx))
 	} else {
+		needs := a.needsUser.Get()
+		board := "Board"
+		if needs > 0 {
+			board = fmt.Sprintf("Board · %d", needs)
+		}
 		title = title.
 			Child(brandMark(20)).
-			Child(ui.Text("Solo").FontSize(14).Semibold().NoWrap()).
-			Child(ui.Component(a.orchBarState))
-		trailing = append(trailing, a.viewToggle(ctx))
+			Child(ui.ToggleGroup(a.compactBoard,
+				ui.Option[bool]{Value: false, Label: "Solo", Icon: icons.MessagesSquare},
+				ui.Option[bool]{Value: true, Label: board, Icon: icons.Kanban},
+			).Small().Label("View").Key("view-toggle"))
+		trailing = append(trailing,
+			ui.IconButton(icons.Search).Ghost().Label("Search").Key("compact-search").OnClick(func() { a.palette.Set(true) }),
+			ui.IconButton(icons.Settings).Ghost().Label("Settings").Key("open-settings").OnClick(func() { a.settings.Set(true) }))
 	}
 	if u := a.updateButton(ctx); u != nil {
 		trailing = append([]ui.Element{u}, trailing...)
 	}
 	return ui.TitleBar().Height(ui.Px(48)).
-		Child(ui.Div().Row().Align(ui.Center).Gap(space2).PaddingLeft(space1).Shrink(1).MinWidth(ui.Px(0)).
-			Child(menu).Child(title)).
+		Child(ui.Div().Row().Align(ui.Center).Gap(space2).PaddingLeft(space2).Shrink(1).MinWidth(ui.Px(0)).Child(title)).
 		Trailing(trailing...)
-}
-
-// threadsDrawer is a compact window's drawer: the way to Solo, search and Settings, over the rail of
-// todos and threads. It slides in from the left over the conversation, and closes when the user picks
-// something.
-func (a *App) threadsDrawer(ctx *ui.Context) ui.Element {
-	if !a.drawer.Get() || !isCompact(ctx) {
-		return nil
-	}
-	t := ctx.Theme()
-	shut := func() { a.drawer.Set(false) }
-	home := ui.Div().Row().Align(ui.Center).Gap(space2 + 2).PaddingX(space3).Height(ui.Px(40)).Radius(radiusM).
-		Grow(1).MinWidth(ui.Px(0)).Cursor(ui.CursorPointer).
-		Role(access.RoleButton).Label("Solo").TabIndex(0).Key("drawer-solo").
-		OnClick(func() {
-			shut()
-			if a.openID.Peek() != "" {
-				a.closeThread()
-			}
-		}).
-		Child(brandMark(20)).
-		Child(ui.Text("Solo").FontSize(14).Semibold().NoWrap())
-	if a.openID.Get() == "" {
-		home = home.Background(t.SurfaceActive)
-	} else {
-		home = home.Hover(ui.Style{Background: t.SurfaceHover})
-	}
-	top := ui.Div().Row().Align(ui.Center).Gap(space1).PaddingX(space2).PaddingTop(space2).PaddingBottom(space1).Shrink(0).
-		Child(home).
-		Child(ui.IconButton(icons.Search).Ghost().Label("Search").Key("drawer-search").
-			OnClick(func() { shut(); a.palette.Set(true) })).
-		Child(ui.IconButton(icons.Settings).Ghost().Label("Settings").Key("open-settings").
-			OnClick(func() { shut(); a.settings.Set(true) }))
-	body := ui.Div().Column().Size(ui.Full, ui.Full).Background(t.Panel).
-		Child(top).
-		Child(ui.Div().Column().Grow(1).MinHeight(ui.Px(0)).Child(ui.Component(a.rail)))
-	winW, _ := ctx.WindowSize()
-	// A style's zero is "unset", so the panel's own padding and gap are taken out with a hair's width.
-	none := ui.All(0.01)
-	return ui.Drawer("Threads", body).Side(ui.DrawerLeft).Width(ui.Px(min(340, winW-44))).OnClose(shut).
-		Styles(ui.DrawerStyle{
-			Panel: ui.Style{Padding: none, Gap: 0.01, Background: t.Panel},
-			Title: ui.Style{Height: ui.Px(0), OverflowX: ui.OverflowHidden, OverflowY: ui.OverflowHidden}, // the body names itself
-			Body:  ui.Style{Grow: 1},
-		}).Key("threads-drawer")
 }
 
 // inset is a content panel: rounded, a step off the window background, with a hairline border.
@@ -918,92 +841,51 @@ func inset(ctx *ui.Context, content ui.Element) *ui.DivElement {
 		Child(content)
 }
 
-// center holds the thread rail on the left, in a panel of its own, the orchestrator, and, when a thread
-// is open, its panel on the right: it slides in from the right edge to half the space (the user can drag the divider) and
-// slides back out when closed.
+// center is the one screen: on the left, the user's todos over Solo's chat, with the usage limits at
+// its foot; on the right, the board, where a card opens over the columns beside its own. The user can
+// drag the divider between them.
 func (a *App) center(ctx *ui.Context) ui.Element {
 	t := ctx.Theme()
 	if isCompact(ctx) {
 		return a.compactCenter(ctx)
 	}
-	onBoard := a.cfg.Get().Board
-	view := ui.Component(a.orchestratorView)
-	if onBoard {
-		view = ui.Component(a.boardView)
-	}
-	orch := ui.Div().Column().Size(ui.Full, ui.Full).PaddingBottom(space2).
-		Child(inset(ctx, view))
-	anim := a.panelAnim.Get()
-	var main ui.Element = orch
-	// On the board the panel holds Solo's chat or a thread, one at a time.
-	solo := onBoard && a.boardSolo.Get()
-	if anim > 0 && (a.openID.Get() != "" || solo) {
-		var held ui.Element = ui.Component(a.threadPanel)
-		shut, label := a.closeThread, "Thread"
-		if solo {
-			held = ui.Div().Column().Size(ui.Full, ui.Full).Key("board-solo").Child(ui.Component(a.orchestratorView))
-			shut, label = func() { a.setBoardSolo(false) }, "Solo"
-		}
-		panel := ui.Div().Column().Size(ui.Full, ui.Full).PaddingBottom(space2).PaddingRight(space2).
-			OnKeyDown(func(e *ui.KeyEvent) {
-				if e.Key == input.KeyEscape {
-					e.StopPropagation()
-					shut()
-				}
-			}).
-			Child(inset(ctx, held))
-		var content ui.Element = panel
-		pane := ui.Pane(nil)
-		if anim >= 1 {
-			pane = ui.Pane(content).SizeSignal(a.panelSize).Min(ui.Px(320)).Max(ui.Percent(75))
-		} else {
-			// While it slides, the pane grows but the panel keeps its final width inside it, clipped,
-			// so its text doesn't reflow; it fades in as it arrives.
-			final := a.panelWidth(ctx)
-			content = ui.Div().Size(ui.Full, ui.Full).ClipContent().
-				Child(ui.Div().Column().Width(ui.Px(final)).Height(ui.Full).Shrink(0).Opacity(anim).Child(panel))
-			pane = ui.Pane(content).Size(ui.Percent(a.panelGoal * anim)).Min(ui.Px(0)).Max(ui.Percent(75))
-		}
-		pane = pane.Key("thread").Label(label)
-		thin := ui.Style{Width: ui.Px(space2), Background: t.Panel}
-		mainLabel := "Solo"
-		if onBoard {
-			mainLabel = "Board"
-		}
-		main = ui.Split(
-			ui.Pane(orch).Min(ui.Px(340)).Key("orch").Label(mainLabel),
-			pane,
-		).Grip(map[bool]ui.SplitGrip{true: ui.SplitGripOnHover, false: ui.SplitGripHidden}[anim >= 1]).
-			Styles(ui.SplitStyle{
-				Divider:       thin,
-				DividerHover:  ui.Style{Background: t.Panel},
-				DividerActive: ui.Style{Background: t.Panel},
-				Grip:          ui.Style{Background: t.BorderStrong},
-			}).OnChange(func() {
-			if l := a.panelSize.Peek(); l.Unit == ui.Percent(0).Unit {
-				a.panelGoal = l.Value
+	left := ui.Div().Column().Size(ui.Full, ui.Full).PaddingLeft(space2).PaddingBottom(space2).
+		Child(inset(ctx, a.soloPane(ctx)))
+	right := ui.Div().Column().Size(ui.Full, ui.Full).PaddingRight(space2).PaddingBottom(space2).
+		OnKeyDown(func(e *ui.KeyEvent) {
+			if e.Key == input.KeyEscape && a.openID.Peek() != "" {
+				e.StopPropagation()
+				a.closeThread()
 			}
-		})
-	} else {
-		main = ui.Div().Column().Size(ui.Full, ui.Full).PaddingRight(space2).Child(orch)
-	}
-	if onBoard {
-		// The cards are the threads: no rail beside them. The todos and usage are in To do.
-		return ui.Div().Row().Size(ui.Full, ui.Full).PaddingLeft(space2).
-			Child(ui.Div().Column().Grow(1).Basis(ui.Px(0)).MinWidth(ui.Px(0)).Height(ui.Full).Child(main))
-	}
-	return ui.Div().Row().Size(ui.Full, ui.Full).
-		Child(ui.Div().Width(ui.Px(railW(ctx))).Height(ui.Full).Shrink(0).PaddingX(space2).PaddingBottom(space2).
-			Child(inset(ctx, ui.Component(a.rail)))).
-		Child(ui.Div().Column().Grow(1).Basis(ui.Px(0)).MinWidth(ui.Px(0)).Height(ui.Full).Child(main))
+		}).
+		Child(inset(ctx, ui.Component(a.boardView)))
+	thin := ui.Style{Width: ui.Px(space2), Background: t.Panel}
+	return ui.Split(
+		ui.Pane(left).SizeSignal(a.chatSize).Min(ui.Px(300)).Max(ui.Percent(55)).Key("solo").Label("Solo"),
+		ui.Pane(right).Min(ui.Px(480)).Key("board").Label("Board"),
+	).Grip(ui.SplitGripOnHover).Styles(ui.SplitStyle{
+		Divider:       thin,
+		DividerHover:  ui.Style{Background: t.Panel},
+		DividerActive: ui.Style{Background: t.Panel},
+		Grip:          ui.Style{Background: t.BorderStrong},
+	})
 }
 
-// compactCenter is the center of a compact window, which has room for one conversation: the open
-// thread, or else Solo's. It fills the window, edge to edge; the threads are in the drawer.
+// soloPane is the left of the screen: the todos, Solo's chat, and the usage limits.
+func (a *App) soloPane(ctx *ui.Context) ui.Element {
+	t := ctx.Theme()
+	return ui.Div().Column().Size(ui.Full, ui.Full).
+		Child(ui.Div().Column().Shrink(0).BorderEdges(ui.Edges{Bottom: 1}, t.Border).Child(ui.Component(a.todoTray))).
+		Child(ui.Div().Column().Grow(1).MinHeight(ui.Px(0)).Child(ui.Component(a.orchestratorView))).
+		Child(ui.Component(a.boardUsage))
+}
+
+// compactCenter is the center of a compact window, which has room for one thing: the open card, or
+// else the board or Solo's chat, as the bar's switch says. It fills the window, edge to edge.
 func (a *App) compactCenter(ctx *ui.Context) ui.Element {
 	t := ctx.Theme()
-	var pane ui.Element = ui.Component(a.orchestratorView)
-	if a.cfg.Get().Board {
+	var pane ui.Element = a.soloPane(ctx)
+	if a.compactBoard.Get() {
 		pane = ui.Component(a.boardView)
 	}
 	if a.openID.Get() != "" {
@@ -1019,24 +901,25 @@ func (a *App) compactCenter(ctx *ui.Context) ui.Element {
 	return ui.Div().Column().Size(ui.Full, ui.Full).BorderEdges(ui.Edges{Top: 1}, t.Border).Child(pane)
 }
 
-// openThread shows a thread beside the orchestrator, on a tab ("conversation" or "changes").
+// openThread opens a card, on a tab ("conversation" or "changes"), over the columns beside the one it
+// is in, or where it already is open.
 func (a *App) openThread(id, tab string) {
-	a.drawer.Set(false)    // a compact window's drawer gives way to the thread
-	a.boardSolo.Set(false) // and so does Solo's chat on the board, which the thread replaces
+	if a.openID.Peek() != id {
+		col := core.CardColWorking
+		if th, ok := a.thread(id); ok {
+			col = boardColumn(th)
+		}
+		a.openCol.Set(col)
+	}
 	a.openTab.Set(tab)
 	a.openID.Set(id)
-	a.animatePanel(1, nil)
+	a.snapPanel(1)
 }
 
-// closeThread hides the thread panel. A compact window shows what was under it at once: the panel
-// covered the window, and has nowhere to slide to.
+// closeThread closes the open card.
 func (a *App) closeThread() {
-	if a.compact {
-		a.snapPanel(0)
-		a.openID.Set("")
-		return
-	}
-	a.animatePanel(0, func() { a.openID.Set("") })
+	a.snapPanel(0)
+	a.openID.Set("")
 }
 
 // snapPanel opens the panel (to 1) or closes it (to 0) at once, stopping any slide. UI thread only.
@@ -1046,49 +929,6 @@ func (a *App) snapPanel(to float32) {
 		a.animStop = nil
 	}
 	a.panelAnim.Set(to)
-}
-
-// animatePanel eases the panel open (to 1) or closed (to 0), then runs done. UI thread only.
-func (a *App) animatePanel(to float32, done func()) {
-	if a.animStop != nil {
-		a.animStop()
-		a.animStop = nil
-	}
-	from := a.panelAnim.Peek()
-	if from == to || a.post == nil {
-		a.panelAnim.Set(to)
-		if to == 1 {
-			a.panelSize.Set(ui.Percent(a.panelGoal))
-		}
-		if done != nil {
-			done()
-		}
-		return
-	}
-	const steps = 10
-	stopped := false
-	a.animStop = func() { stopped = true }
-	var step func(i int)
-	step = func(i int) {
-		if stopped {
-			return
-		}
-		p := float32(i) / steps
-		e := 1 - (1-p)*(1-p)*(1-p) // ease out
-		a.panelAnim.Set(from + (to-from)*e)
-		if i < steps {
-			time.AfterFunc(16*time.Millisecond, func() { a.post(func() { step(i + 1) }) })
-			return
-		}
-		a.animStop = nil
-		if to == 1 {
-			a.panelSize.Set(ui.Percent(a.panelGoal))
-		}
-		if done != nil {
-			done()
-		}
-	}
-	step(1)
 }
 
 // repoFilter is the repository the rail shows, or "" for all (set from the rail's repository menu).

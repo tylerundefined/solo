@@ -200,6 +200,9 @@ func New(cfg Config) (*Core, error) {
 		c.threads[t.row.ID] = t
 		c.bySession[t.row.SessionID] = t
 	}
+	for _, t := range c.threads {
+		c.migrateCardLocked(t)
+	}
 	callbacks := agent.Callbacks{
 		OnEvent:    c.onEvent,
 		OnToolCall: c.onToolCall,
@@ -260,6 +263,17 @@ func (c *Core) Subscribe(f func(Change)) func() {
 // notify calls subscribers. Call without c.mu held.
 func (c *Core) notify(changes ...Change) {
 	c.mu.Lock()
+	// A card moves when its thread changes, before anyone hears of the change (syncCardLocked).
+	for i, ch := range changes {
+		if ch.Kind != ChangeThread || ch.ThreadID == "" {
+			continue
+		}
+		if t := c.threads[ch.ThreadID]; t != nil && !c.closed {
+			if to := c.syncCardLocked(t); to != "" {
+				changes[i].CardTo = to
+			}
+		}
+	}
 	subs := make([]func(Change), 0, len(c.subs))
 	for _, f := range c.subs {
 		subs = append(subs, f)

@@ -3,17 +3,13 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"image"
-	"image/png"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -135,16 +131,27 @@ func TestToolsDriveAWorker(t *testing.T) {
 	if d := call(t, o, "get_diff", map[string]any{"id": w.ID}); !strings.Contains(d, "+hello") {
 		t.Fatalf("diff: %s", d)
 	}
-	call(t, o, "propose_merge", map[string]any{"id": w.ID[:8], "summary": "Adds a README."})
-	items, _ := c.Items(context.Background(), core.OrchestratorID, 0)
-	var proposal core.ProposalData
-	for _, it := range items {
-		if it.Kind == core.ItemProposal {
-			it.Decode(&proposal)
+	for _, want := range []string{"Board: Your turn (Finished)", "Steps, oldest first:\n- wrote README.md"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("get_thread lacks %q:\n%s", want, got)
 		}
 	}
-	if proposal.ThreadID != w.ID || proposal.Summary != "Adds a README." {
-		t.Fatalf("proposal %+v", proposal)
+	// Solo steers the card with the tools its buttons use.
+	if out := call(t, o, "review_card", map[string]any{"id": w.ID[:8]}); !strings.Contains(out, "Reviewing") {
+		t.Fatalf("review_card: %s", out)
+	}
+	eventually(t, "review done", func() bool { v := onlyWorker(c); return v.Card.Reviewer == "" && v.Card.Column == core.CardColYou })
+	if out := call(t, o, "rename_card", map[string]any{"id": w.ID[:8], "title": "Readme"}); !strings.Contains(out, "Renamed") || onlyWorker(c).Title != "Readme" {
+		t.Fatalf("rename_card: %s", out)
+	}
+	if out, isErr := o.handleTool(context.Background(), core.OrchestratorID, "close_card", []byte(`{"id":"`+w.ID[:8]+`","how":"maybe"}`)); !isErr {
+		t.Fatalf("close_card with a bad how: %s", out)
+	}
+	if out := call(t, o, "close_card", map[string]any{"id": w.ID[:8], "how": "done"}); !strings.Contains(out, "Done") {
+		t.Fatalf("close_card: %s", out)
+	}
+	if v, _ := c.Thread(w.ID); v.Card.Column != core.CardColDone {
+		t.Fatalf("closed card %+v", v.Card)
 	}
 
 	// Errors go back to the model, not up the stack.
@@ -175,145 +182,6 @@ func TestAnswerQuestionForWorker(t *testing.T) {
 	if c.State(notesKey, &notes); len(notes) != 0 {
 		t.Fatalf("notes after answer_question: %q", notes)
 	}
-}
-
-// A question the user answers in its card is noted, hidden, for Solo's next message (here the user's),
-// without a turn of its own; the update saying the thread asks, not yet delivered, is dropped.
-func TestUserAnswerIsNotedForTheNextMessage(t *testing.T) {
-	c, o := setup(t)
-	o.SetUpdates(false)
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Q", "prompt": "ask"})
-	eventually(t, "question", func() bool { return onlyWorker(c).PendingAsk })
-	w := onlyWorker(c)
-	qs := c.PendingQuestions(w.ID)
-	if err := c.Answer(w.ID, qs[0].ToolUseID, map[string]string{"Tabs or spaces?": "Spaces"}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "worker idle", func() bool { v := onlyWorker(c); return v.Status == core.StatusIdle && !v.InTurn })
-	want := `[Solo: the user answered Thread ` + w.ID[:8] + ` "Q" (web)'s question themselves, and the thread carries on: "Tabs or spaces?" → "Spaces"]`
-	var notes, pending []string
-	c.State(notesKey, &notes)
-	if len(notes) != 1 || notes[0] != want {
-		t.Fatalf("notes %q, want %q", notes, want)
-	}
-	c.State(pendingKey, &pending)
-	for _, l := range pending {
-		if strings.Contains(l, "is asking a question") {
-			t.Fatalf("pending still says the thread asks: %q", pending)
-		}
-	}
-	if v, _ := c.Thread(core.OrchestratorID); v.HasTranscript {
-		t.Fatal("the note started a turn of its own")
-	}
-	// A restart keeps the note.
-	o2, err := New(c, t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	o2.SetUpdates(false)
-	if !slices.Equal(o2.notes, notes) {
-		t.Fatalf("notes after restart %q", o2.notes)
-	}
-
-	if err := o.Send(context.Background(), "what next"); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "reply", func() bool {
-		items, _ := c.Items(context.Background(), core.OrchestratorID, 0)
-		for _, it := range items {
-			var d core.TextData
-			if it.Kind == core.ItemAssistant && it.Decode(&d) == nil && strings.Contains(d.Text, "what next") {
-				return strings.Contains(d.Text, want)
-			}
-		}
-		return false
-	})
-	// The transcript shows the user's words only, and the note is spent.
-	items, _ := c.Items(context.Background(), core.OrchestratorID, 0)
-	for _, it := range items {
-		var d core.UserData
-		if it.Kind == core.ItemUser && it.Decode(&d) == nil && d.Text != "what next" {
-			t.Fatalf("transcript message %q", d.Text)
-		}
-	}
-	if c.State(notesKey, &notes); len(notes) != 0 {
-		t.Fatalf("notes not cleared: %q", notes)
-	}
-}
-
-// A question the user skips is noted too, and goes with the next thread update when that comes first.
-func TestUserSkipIsNotedWithTheNextUpdate(t *testing.T) {
-	c, o := setup(t)
-	var mu sync.Mutex
-	var hiddens []string
-	send := o.update
-	o.mu.Lock()
-	o.update = func(ctx context.Context, id, hidden, text string) error {
-		mu.Lock()
-		hiddens = append(hiddens, hidden)
-		mu.Unlock()
-		return send(ctx, id, hidden, text)
-	}
-	o.mu.Unlock()
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Q", "prompt": "ask"})
-	eventually(t, "question", func() bool { return onlyWorker(c).PendingAsk })
-	w := onlyWorker(c)
-	qs := c.PendingQuestions(w.ID)
-	if err := c.Dismiss(w.ID, qs[0].ToolUseID); err != nil {
-		t.Fatal(err)
-	}
-	want := `[Solo: the user skipped Thread ` + w.ID[:8] + ` "Q" (web)'s question without answering it, so the thread carries on with its own judgment. It asked: "Tabs or spaces?"]`
-	eventually(t, "update with the note", func() bool {
-		var finished bool
-		for _, m := range syntheticMessages(c) {
-			finished = finished || strings.Contains(m, `"Q" (web) finished its turn. Summary: cancelled`)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		return finished && slices.Contains(hiddens, want)
-	})
-	for _, m := range syntheticMessages(c) {
-		if strings.Contains(m, "skipped") {
-			t.Fatalf("the note shows in the transcript: %q", m)
-		}
-	}
-	var notes []string
-	if c.State(notesKey, &notes); len(notes) != 0 {
-		t.Fatalf("notes not cleared: %q", notes)
-	}
-}
-
-func TestUpdatesReachTheOrchestrator(t *testing.T) {
-	c, o := setup(t)
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Fast", "prompt": "write a.txt x"})
-	eventually(t, "thread update", func() bool {
-		for _, m := range syntheticMessages(c) {
-			if strings.Contains(m, `"Fast" (web) finished its turn. Summary: wrote a.txt`) {
-				return true
-			}
-		}
-		return false
-	})
-	// The fake orchestrator answers the update like any message.
-	eventually(t, "orchestrator idle", func() bool { v, _ := c.Thread(core.OrchestratorID); return v.Status == core.StatusIdle && !v.InTurn })
-}
-
-func TestUpdatesWaitForTheOrchestratorsTurn(t *testing.T) {
-	c, o := setup(t)
-	if err := o.Send(context.Background(), "slow"); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "orchestrator turn", func() bool { v, _ := c.Thread(core.OrchestratorID); return v.InTurn })
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "W", "prompt": "write b.txt y"})
-	eventually(t, "worker idle", func() bool { v := onlyWorker(c); return v.Status == core.StatusIdle && !v.InTurn })
-	time.Sleep(300 * time.Millisecond)
-	if n := len(syntheticMessages(c)); n != 0 {
-		t.Fatalf("%d updates sent during the orchestrator's turn", n)
-	}
-	if err := c.Interrupt(context.Background(), core.OrchestratorID); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "delivered after the turn", func() bool { return len(syntheticMessages(c)) == 1 })
 }
 
 func TestLostSessionRecovers(t *testing.T) {
@@ -413,20 +281,6 @@ func TestTodoTools(t *testing.T) {
 	if len(c.Todos(true)) != 0 {
 		t.Fatal("remove_todo left it")
 	}
-}
-
-func TestUpdatesListOpenTodos(t *testing.T) {
-	c, o := setup(t)
-	call(t, o, "add_todo", map[string]any{"text": "Decide on Redis"})
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Add readme", "prompt": "write README.md hello"})
-	eventually(t, "update with todos", func() bool {
-		for _, m := range syntheticMessages(c) {
-			if strings.Contains(m, "finished its turn") && strings.Contains(m, `"Decide on Redis"`) {
-				return true
-			}
-		}
-		return false
-	})
 }
 
 func TestMemoryTools(t *testing.T) {
@@ -565,90 +419,6 @@ func TestOrchestratorHasArtifactTools(t *testing.T) {
 	}
 }
 
-// A thread whose turn ends with background work still running is reported as not finished, in its
-// update and in get_thread and list_threads; it is reported finished after the turn that reads the work.
-func TestUpdatesSayBackgroundWorkIsNotFinished(t *testing.T) {
-	c, o := setup(t)
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Bench", "prompt": "bg 1500 Run benchmarks"})
-	eventually(t, "waiting on background work", func() bool { return onlyWorker(c).Status == core.StatusBackground })
-	w := onlyWorker(c)
-	if got := call(t, o, "get_thread", map[string]any{"id": w.ID}); !strings.Contains(got, `Status: background (not finished: its turn ended, but it waits on work it runs in the background, command "Run benchmarks", running`) {
-		t.Fatalf("get_thread:\n%s", got)
-	}
-	if got := call(t, o, "list_threads", map[string]any{}); !strings.Contains(got, `"Bench" in web: background (not finished`) {
-		t.Fatalf("list_threads:\n%s", got)
-	}
-	eventually(t, "background update", func() bool {
-		for _, m := range syntheticMessages(c) {
-			if strings.Contains(m, `"Bench" (web) ended its turn but isn't finished: it waits on work it runs in the background (command "Run benchmarks", running`) {
-				return !strings.Contains(m, "finished its turn")
-			}
-		}
-		return false
-	})
-	eventually(t, "finished update", func() bool {
-		for _, m := range syntheticMessages(c) {
-			if strings.Contains(m, `"Bench" (web) finished its turn. Summary: echo: wake Run benchmarks`) {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// An update that fails to reach Solo is tried again, with the ones that came in meanwhile; updates not
-// yet delivered are saved, so a restart delivers them instead of losing them.
-func TestUndeliveredUpdatesAreKept(t *testing.T) {
-	c, o := setup(t)
-	var mu sync.Mutex
-	fails := 2
-	send := o.update
-	o.mu.Lock()
-	o.update = func(ctx context.Context, id, hidden, text string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if fails > 0 {
-			fails--
-			return errors.New("agent: unknown session")
-		}
-		return send(ctx, id, hidden, text)
-	}
-	o.mu.Unlock()
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Retry", "prompt": "write a.txt x"})
-	eventually(t, "delivered on retry", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		if fails > 0 {
-			return false
-		}
-		var saved []string
-		c.State(pendingKey, &saved)
-		v, _ := c.Thread(core.OrchestratorID)
-		return len(saved) == 0 && v.HasTranscript && !v.InTurn
-	})
-	ms := syntheticMessages(c)
-	if last := ms[len(ms)-1]; !strings.Contains(last, `"Retry" (web) finished its turn`) {
-		t.Fatalf("last update: %q", last)
-	}
-
-	// Updates held back (here by pausing them) survive a restart and go out after it.
-	o.SetUpdates(false)
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Held", "prompt": "write b.txt y"})
-	eventually(t, "update saved", func() bool {
-		var saved []string
-		return c.State(pendingKey, &saved) && len(saved) == 1 && strings.Contains(saved[0], `"Held" (web) finished its turn`)
-	})
-	if _, err := New(c, t.TempDir(), nil); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "delivered after restart", func() bool {
-		ms := syntheticMessages(c)
-		var saved []string
-		c.State(pendingKey, &saved)
-		return strings.Contains(ms[len(ms)-1], `"Held" (web) finished its turn`) && len(saved) == 0
-	})
-}
-
 // reopen_thread brings a done thread back on its kept branch when its work hadn't landed, and on a new
 // branch from the base when it had none; list_threads and get_thread find done threads first.
 func TestReopenThread(t *testing.T) {
@@ -725,32 +495,6 @@ func TestReopenThread(t *testing.T) {
 		t.Fatalf("reopened %+v", v)
 	}
 
-	// Solo knows what it reopened; the user restoring one from History is noted for it, as no turn
-	// finished.
-	var notes, pending []string
-	if c.State(notesKey, &notes); len(notes) != 0 {
-		t.Fatalf("notes after reopen_thread: %q", notes)
-	}
-	if err := c.Done(ctx, none.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Restore(ctx, none.ID); err != nil {
-		t.Fatal(err)
-	}
-	c.State(notesKey, &notes)
-	if len(notes) != 1 || !strings.Contains(notes[0], "the user restored Thread "+none.ID[:8]) {
-		t.Fatalf("notes after the user's restore: %q", notes)
-	}
-	c.State(pendingKey, &pending)
-	finished := 0 // its one real turn
-	for _, l := range pending {
-		if strings.Contains(l, "finished its turn") && strings.Contains(l, none.ID[:8]) {
-			finished++
-		}
-	}
-	if finished != 1 {
-		t.Fatalf("restores reported as finished turns: %q", pending)
-	}
 }
 
 // list_threads caps closed threads (newest first) but never open ones, and says how many it left out.
@@ -834,132 +578,6 @@ func TestRecentClosed(t *testing.T) {
 	}
 }
 
-// New commits pushed to a thread's open pull request post its merge card anew after Solo answers the
-// update about the turn that made them, so the card is the last thing in the chat.
-func TestPushedCommitsMoveTheCardAfterSolosAnswer(t *testing.T) {
-	c, o := setup(t)
-	ctx := context.Background()
-	run := func(dir string, args ...string) string {
-		t.Helper()
-		out, err := git.Run(ctx, dir, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
-	repo := filepath.Join(c.Settings().Folders[0], "web")
-	origin := repo + ".git"
-	run(repo, "clone", "-q", "--bare", repo, origin)
-	run(repo, "remote", "add", "origin", origin)
-	run(repo, "config", "solo.forge", "github")
-	gh := t.TempDir()
-	os.WriteFile(filepath.Join(gh, "gh"), []byte(`#!/bin/sh
-case "$1 $2" in
-"pr create") echo "https://github.com/acme/web/pull/7" ;;
-"pr view") echo '{"number":7,"url":"https://github.com/acme/web/pull/7","state":"OPEN","isDraft":false,"autoMergeRequest":null,"mergeStateStatus":"BLOCKED","reviewDecision":"","statusCheckRollup":[]}' ;;
-*) exit 1 ;;
-esac
-`), 0o755)
-	t.Setenv("PATH", gh+string(os.PathListSeparator)+os.Getenv("PATH"))
-	c.RescanRepos()
-
-	idle := func(id string) func() bool {
-		return func() bool { v, _ := c.Thread(id); return v.Status == core.StatusIdle && !v.InTurn }
-	}
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Hello", "prompt": "write hello.txt hi"})
-	eventually(t, "worker counted", func() bool { v := onlyWorker(c); return idle(v.ID)() && v.Forge != "" && v.Changed > 0 })
-	w := onlyWorker(c)
-	eventually(t, "Solo answered the update", func() bool { return len(syntheticMessages(c)) == 1 && idle(core.OrchestratorID)() })
-	if _, err := c.OpenPR(ctx, w.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	call(t, o, "propose_merge", map[string]any{"id": w.ID, "summary": "Adds hello."})
-	cards := func() (all []core.Item, items []core.Item) {
-		items, _ = c.Items(ctx, core.OrchestratorID, 0)
-		for _, it := range items {
-			if it.Kind == core.ItemProposal && it.Ref == w.ID {
-				all = append(all, it)
-			}
-		}
-		return all, items
-	}
-	old, _ := cards()
-
-	// The thread commits during a turn; its end pushes the commit while the update about it is on its
-	// way to Solo.
-	w, _ = c.Thread(w.ID)
-	os.WriteFile(filepath.Join(w.WorktreePath, "more.txt"), []byte("more"), 0o644)
-	run(w.WorktreePath, "add", "-A")
-	run(w.WorktreePath, "commit", "-q", "-m", "more")
-	call(t, o, "message_thread", map[string]any{"id": w.ID, "text": "done?"})
-	head := run(w.WorktreePath, "rev-parse", "HEAD")
-	eventually(t, "commit pushed", func() bool {
-		out, _ := git.Run(ctx, repo, "ls-remote", "origin", w.Branch)
-		return strings.HasPrefix(out, head)
-	})
-	eventually(t, "card posted anew", func() bool {
-		all, _ := cards()
-		return len(all) == 1 && all[0].ID != old[0].ID
-	})
-	all, items := cards()
-	var update, reply int64
-	for _, it := range items {
-		var d core.UserData
-		if it.Kind == core.ItemUser && it.Decode(&d) == nil && strings.Contains(d.Text, "finished its turn. Summary: echo: done?") {
-			update = it.ID
-		}
-		if it.Kind == core.ItemAssistant && update != 0 && reply == 0 {
-			reply = it.ID
-		}
-	}
-	if update == 0 || reply == 0 || all[0].ID < reply || items[len(items)-1].ID != all[0].ID {
-		t.Fatalf("card %d, update %d, Solo's answer %d, last item %+v", all[0].ID, update, reply, items[len(items)-1])
-	}
-	var d core.ProposalData
-	if all[0].Decode(&d); d.Summary != "Adds hello." {
-		t.Fatalf("summary %q", d.Summary)
-	}
-}
-
-// A thread's screenshots reach Solo as copies it can read and show, even past where its summary is
-// clipped; and Solo's prompt asks for screenshots of UI changes and says how to show an image.
-func TestThreadImagesReachSolo(t *testing.T) {
-	c, o := setup(t)
-	shot := filepath.Join(t.TempDir(), "after.png")
-	f, _ := os.Create(shot)
-	png.Encode(f, image.NewRGBA(image.Rect(0, 0, 8, 8)))
-	f.Close()
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Form", "prompt": strings.Repeat("Moved the field. ", 50) + "![after](" + filepath.ToSlash(shot) + ")"})
-	var update string
-	eventually(t, "thread update", func() bool {
-		for _, m := range syntheticMessages(c) {
-			if strings.Contains(m, `"Form" (web) finished its turn`) {
-				update = m
-				return true
-			}
-		}
-		return false
-	})
-	w := onlyWorker(c)
-	images := c.ImagesIn(w.Summary)
-	if len(images) != 1 || strings.Contains(w.Summary, shot) {
-		t.Fatalf("summary %q", w.Summary)
-	}
-	if !strings.Contains(update, "[Images: "+core.ImageDest(images[0])+"]") {
-		t.Errorf("the update loses the image:\n%s", update)
-	}
-	if got := call(t, o, "get_thread", map[string]any{"id": w.ID}); !strings.Contains(got, core.ImageDest(images[0])) {
-		t.Errorf("get_thread lacks the image:\n%s", got)
-	}
-	p := strings.Join(strings.Fields(systemPrompt(c)), " ")
-	for _, want := range []string{"reported with screenshots of the changed views", "before and after when the view existed",
-		"if it couldn't, tell the user so", "![caption](/absolute/path.png)", "Read one to look at it"} {
-		if !strings.Contains(p, want) {
-			t.Errorf("the prompt lacks %q", want)
-		}
-	}
-}
-
 // Solo passes the user's files on to a thread with files: the thread is told each one's name and path,
 // on its prompt and on a message, and its transcript keeps them.
 func TestToolsPassFiles(t *testing.T) {
@@ -1000,76 +618,4 @@ func TestToolsPassFiles(t *testing.T) {
 		[]byte(`{"id":"`+w.ID+`","text":"x","files":["/no/such/file.txt"]}`)); !isErr {
 		t.Fatalf("a missing file: %s", out)
 	}
-}
-
-// A pull request that comes to conflict with its base branch reaches Solo: by default asking it to
-// have the thread merge the base in and resolve it, and with Settings.OnChecksFail at notify, to tell
-// the user instead.
-func TestConflictsReachSolo(t *testing.T) {
-	c, o := setup(t)
-	ctx := context.Background()
-	run := func(dir string, args ...string) {
-		t.Helper()
-		if _, err := git.Run(ctx, dir, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	repo := filepath.Join(c.Settings().Folders[0], "web")
-	origin := repo + ".git"
-	run(repo, "clone", "-q", "--bare", repo, origin)
-	run(repo, "remote", "add", "origin", origin)
-	run(repo, "config", "solo.forge", "github")
-	gh := t.TempDir()
-	view := filepath.Join(gh, "view.json")
-	setView := func(merge string) {
-		t.Helper()
-		j := `{"number":7,"url":"https://github.com/acme/web/pull/7","state":"OPEN","isDraft":false,"autoMergeRequest":null,"mergeStateStatus":"` +
-			merge + `","reviewDecision":"","statusCheckRollup":[]}`
-		if err := os.WriteFile(view, []byte(j), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	os.WriteFile(filepath.Join(gh, "gh"), []byte(`#!/bin/sh
-case "$1 $2" in
-"pr create") echo "https://github.com/acme/web/pull/7" ;;
-"pr view") cat "`+view+`" ;;
-*) exit 1 ;;
-esac
-`), 0o755)
-	t.Setenv("PATH", gh+string(os.PathListSeparator)+os.Getenv("PATH"))
-	c.RescanRepos()
-	setView("BLOCKED")
-
-	idle := func(id string) func() bool {
-		return func() bool { v, _ := c.Thread(id); return v.Status == core.StatusIdle && !v.InTurn }
-	}
-	call(t, o, "spawn_thread", map[string]any{"repo": "web", "title": "Hello", "prompt": "write hello.txt hi"})
-	eventually(t, "worker counted", func() bool { v := onlyWorker(c); return idle(v.ID)() && v.Forge != "" && v.Changed > 0 })
-	w := onlyWorker(c)
-	if _, err := c.OpenPR(ctx, w.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	said := func(parts ...string) func() bool {
-		return func() bool {
-			for _, m := range syntheticMessages(c) {
-				if !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(m, p) }) {
-					return true
-				}
-			}
-			return false
-		}
-	}
-
-	setView("DIRTY")
-	c.CheckPRs(ctx)
-	eventually(t, "Solo asked to have it resolved", said(`"Hello" (web): PR #7 (https://github.com/acme/web/pull/7) has merge conflicts with main`,
-		"Have the thread resolve it with message_thread", "merge origin/main into the branch", "not to push or merge the PR itself"))
-	eventually(t, "Solo idle", idle(core.OrchestratorID))
-
-	c.UpdateSettings(func(s *core.Settings) { s.OnChecksFail = core.ChecksNotify })
-	setView("CLEAN")
-	c.CheckPRs(ctx)
-	setView("DIRTY")
-	c.CheckPRs(ctx)
-	eventually(t, "Solo told to tell the user", said("has merge conflicts with main", "The user handles it themselves"))
 }

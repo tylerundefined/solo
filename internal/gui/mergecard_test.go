@@ -8,7 +8,6 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -94,87 +93,6 @@ func repoTexts(u *uitest.UI, id string) (shown []string, more string) {
 
 func cardRepoKey(id string, i int) string { return fmt.Sprintf("card-repo-%s-%d", id, i) }
 
-// The merge card's header puts "Merge proposed" and its checks at the top left, the repositories at
-// the top right, and the title on a line of its own under them, wide and narrow. Repositories that
-// don't fit whole end the row as "+N"; the ones shown are never squeezed.
-func TestMergeCardHeader(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		id    string
-		w     float32
-		shown int // repositories named; the rest are "+N"
-	}{
-		{"one short repo", formsID, 1440, 1},
-		{"three long repos", longReposID, 1440, 3},
-		{"three long repos, narrow", longReposID, 860, 2},
-		{"one short repo, narrow", formsID, 860, 1},
-		{"three long repos with checks", longPRsID, 1440, 2},
-		{"three long repos with checks, narrow", longPRsID, 860, 1},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			_, u := mergeCardUI(t, c.id, c.w)
-			card := u.Get("proposal-" + c.id).Bounds()
-			repos := u.Get("card-repos-" + c.id).Bounds()
-			title := u.Get("card-title-" + c.id).Bounds()
-			kind := u.Get("card-kind-" + c.id).Bounds()
-
-			if right, want := repos.X+repos.W, card.X+card.W-cardPad-1; right < want-2 || right > want+0.5 {
-				t.Errorf("repositories end at %v, want at the card's right edge %v", right, want)
-			}
-			if d := (repos.Y + repos.H/2) - (kind.Y + kind.H/2); d < -2 || d > 2 {
-				t.Errorf("repositories %v not on the row of Merge proposed %v", repos, kind)
-			}
-			if gap := repos.X - (kind.X + kind.W); gap < space3-0.5 {
-				t.Errorf("repositories %v crowd Merge proposed and its checks %v: %v apart", repos, kind, gap)
-			}
-			if title.Y < kind.Y+kind.H || title.Y < repos.Y+repos.H {
-				t.Errorf("title %v not under the top row (%v, %v)", title, kind, repos)
-			}
-			if left := title.X - card.X; left > cardPad+2 {
-				t.Errorf("title starts %v into the card, want at its left edge", left)
-			}
-			if !strings.Contains(u.Get("card-title-"+c.id).Name(), "INV-2041") && c.id != formsID {
-				t.Errorf("title %q", u.Get("card-title-"+c.id).Name())
-			}
-
-			shown, more := repoTexts(u, c.id)
-			if len(shown) != c.shown {
-				t.Errorf("shows %d repositories %q, want %d", len(shown), shown, c.shown)
-			}
-			total := 1
-			if c.id != formsID {
-				total = len(longRepoNames)
-			}
-			if rest := total - len(shown); rest > 0 {
-				if want := fmt.Sprintf("+%d", rest); more != want {
-					t.Errorf("hidden repositories shown as %q, want %q", more, want)
-				}
-			} else if more != "" {
-				t.Errorf("all repositories shown, and %q too", more)
-			}
-			for i, n := range shown {
-				if c.id != formsID && n != longRepoNames[i] {
-					t.Errorf("repository %d shows %q, want it whole: %q", i, n, longRepoNames[i])
-				}
-			}
-			// A hidden name wouldn't have fit in the room left of the row.
-			if len(shown) < total {
-				next := textWidth(nil, longRepoNames[len(shown)], 12, ui.FontRegular)
-				if free := repos.X - (kind.X + kind.W) - space3; next < free {
-					t.Errorf("%q (%v wide) hidden with %v free", longRepoNames[len(shown)], next, free)
-				}
-			}
-			// Whole names are drawn whole: as wide as they measure.
-			for i := range shown {
-				b := u.Get(cardRepoKey(c.id, i)).Bounds()
-				if want := textWidth(nil, shown[i], 12, ui.FontRegular); b.W < want-1 {
-					t.Errorf("repository %q is %v wide, squeezed from %v", shown[i], b.W, want)
-				}
-			}
-		})
-	}
-}
-
 // tooltipOn hovers the element and returns the tooltip it shows.
 func tooltipOn(t *testing.T, u *uitest.UI, key string) string {
 	t.Helper()
@@ -191,25 +109,6 @@ func tooltipOn(t *testing.T, u *uitest.UI, key string) string {
 		return tip == ""
 	})
 	return tip
-}
-
-// Hovering "+N" lists the repositories it stands for, and a name cut short shows in full.
-func TestMergeCardRepoTooltips(t *testing.T) {
-	_, u := mergeCardUI(t, longReposID, 860)
-	tip := tooltipOn(t, u, "card-repos-more-"+longReposID)
-	if tip != longRepoNames[2] {
-		t.Errorf("+1's tooltip %q, want %q", tip, longRepoNames[2])
-	}
-
-	_, u = mergeCardUI(t, longNameID, 860)
-	key := cardRepoKey(longNameID, 0)
-	long := "inventory-service-administration-console-and-reporting-web-frontend-for-the-warehouse-and-stock-teams"
-	if b, card := u.Get(key).Bounds(), u.Get("proposal-"+longNameID).Bounds(); b.X+b.W > card.X+card.W {
-		t.Errorf("the long name %v overflows the card %v", b, card)
-	}
-	if tip := tooltipOn(t, u, key); tip != long {
-		t.Errorf("the cut name's tooltip %q, want %q", tip, long)
-	}
 }
 
 // TestMergeCardShots renders the merge card for review:

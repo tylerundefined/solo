@@ -83,7 +83,6 @@ func usageSpan(kind string) time.Duration {
 
 // openUsage opens the Usage page.
 func (a *App) openUsage() {
-	a.drawer.Set(false)
 	a.usageOpen.Set(true)
 }
 
