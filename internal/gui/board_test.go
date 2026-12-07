@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -160,9 +161,9 @@ func TestCardShowsSteps(t *testing.T) {
 	}
 }
 
-// A card opens over the columns right of its own, and stays there; a card in Landing, the last, opens
-// over the ones left of it. Review is there for a finished card, and Stop for one at work.
-func TestCardOpensBesideItsColumn(t *testing.T) {
+// A card opens in a sheet against the board's right edge, over the columns, whichever column it is in.
+// Review is there for a finished card, and Stop for one at work.
+func TestCardOpensInSheet(t *testing.T) {
 	f := demoBackend()
 	a := New(f)
 	boardDemo(a, f)
@@ -172,15 +173,12 @@ func TestCardOpensBesideItsColumn(t *testing.T) {
 
 	u.Click("card-c3d4e5f6-forms")
 	u.Settle()
-	if a.openID.Peek() != "c3d4e5f6-forms" || a.openCol.Peek() != colYou || !u.Has("card-panel") || !u.Has("thread-panel-c3d4e5f6-forms") {
-		t.Fatalf("open %q beside %q, panel %v", a.openID.Peek(), a.openCol.Peek(), u.Has("card-panel"))
+	if a.openID.Peek() != "c3d4e5f6-forms" || !u.Has("card-panel") || !u.Has("thread-panel-c3d4e5f6-forms") {
+		t.Fatalf("open %q, panel %v", a.openID.Peek(), u.Has("card-panel"))
 	}
-	panel, you := u.Get("card-panel").Bounds(), u.Get("board-col-you").Bounds()
-	if panel.X < you.Right() || u.Has("board-col-landing") || !u.Has("board-col-working") {
-		t.Fatalf("the card is at %v beside Your turn at %v; Landing shown %v", panel, you, u.Has("board-col-landing"))
-	}
-	if panel.W < cardPanelLeast || panel.Right() > 1440 {
-		t.Fatalf("the card is %v wide", panel.W)
+	panel, landing := u.Get("card-panel").Bounds(), u.Get("board-col-landing").Bounds()
+	if panel.W != cardSheetW || math.Abs(float64(panel.Right()-landing.Right()-boardPad)) > 0.5 || !u.Has("board-col-working") {
+		t.Fatalf("the sheet is at %v, Landing at %v", panel, landing)
 	}
 	if !u.Has("card-review") || u.Has("card-stop") {
 		t.Fatalf("a finished card: review %v, stop %v", u.Has("card-review"), u.Has("card-stop"))
@@ -194,12 +192,12 @@ func TestCardOpensBesideItsColumn(t *testing.T) {
 	if got := f.reviewedList(); len(got) != 1 || got[0] != "c3d4e5f6-forms " {
 		t.Fatalf("reviews asked %q", got)
 	}
-	// It stays where it opened while the card moves.
+	// It stays where it is while the card moves.
 	setThread(f, "c3d4e5f6-forms", func(th *core.ThreadView) { th.Card.Column = colWorking })
 	a.setThreads(f.Threads())
 	u.Settle()
-	if a.openCol.Peek() != colYou {
-		t.Fatalf("the open card moved to %s", a.openCol.Peek())
+	if got := u.Get("card-panel").Bounds(); got != panel {
+		t.Fatalf("the sheet moved from %v to %v", panel, got)
 	}
 	u.Press("Escape")
 	u.Settle()
@@ -228,12 +226,8 @@ func TestCardOpensBesideItsColumn(t *testing.T) {
 	a.setThreads(f.Threads())
 	a.openCard("f0f0f0f0-gobump")
 	u.Settle()
-	if a.openCol.Peek() != colDone || !u.Has("card-panel") {
-		t.Fatalf("a done card opens beside %q", a.openCol.Peek())
-	}
-	panel, landing := u.Get("card-panel").Bounds(), u.Get("board-col-landing").Bounds()
-	if panel.Right() > landing.X || u.Has("board-col-working") {
-		t.Fatalf("the done card is at %v, Landing at %v", panel, landing)
+	if got := u.Get("card-panel").Bounds(); got != panel {
+		t.Fatalf("a done card's sheet is at %v, not %v", got, panel)
 	}
 }
 

@@ -1,8 +1,7 @@
 package gui
 
-// The open card: a board card opened over the board, beside its own column. It covers the columns to
-// the right of the one the card was in when it opened (from Done, the last, those to its left), and
-// stays there while the card moves, so it doesn't jump as the user reads. It is the card's builder's
+// The open card: a board card opened in a sheet that slides in from the board's right edge, over the
+// columns, the same place whichever column the card is in. It is the card's builder's
 // conversation, with its changes a tab away, and the actions the card takes: Review (a fresh session
 // reviews the work, on the reviewer model in Settings or one picked for this review) and Stop while it
 // works, besides landing it.
@@ -13,22 +12,17 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/tyler-builds/jamb/ease"
 	"github.com/tyler-builds/jamb/icons"
 	"github.com/tyler-builds/jamb/ui"
 
 	"github.com/tyler-builds/solo/internal/core"
 )
 
-// openCard opens a card over the board, beside the column it is in now.
-func (a *App) openCard(id string) {
-	col := colWorking
-	if th, ok := a.thread(id); ok {
-		col = boardColumn(th)
-	}
-	a.openCol.Set(col)
-	a.openThread(id, "conversation")
-}
+// openCard opens a card in the board's sheet.
+func (a *App) openCard(id string) { a.openThread(id, "conversation") }
 
 // isCard reports whether a thread is a board card: every worker is.
 func isCard(th core.ThreadView) bool { return th.IsWorker }
@@ -194,17 +188,32 @@ func reviewView(ctx *ui.Context, d core.ReviewData) ui.Element {
 // reviewColor is a review's color: the brand's.
 func reviewColor(t *ui.Theme) ui.Color { return ui.Hex(pal(t).brand) }
 
-// cardPanel is the open card on the board, in place of the columns it covers, at least minW wide, or
-// nil.
-func (a *App) cardPanel(ctx *ui.Context, minW float32) ui.Element {
+// cardSheetW is the width the open card's sheet opens to; cardSheetGap is the least of the board it
+// leaves uncovered at its left, so it reads as a sheet over the board even on a narrow one.
+const (
+	cardSheetW   = 520
+	cardSheetGap = 48
+)
+
+// sheetWidth is the open card's sheet's width on a board w wide.
+func (a *App) sheetWidth(w float32) float32 {
+	return max(min(a.sheetGoal.Get(), w-cardSheetGap), 0)
+}
+
+// cardPanel is the open card: a sheet against the board's right edge, the board's full height, over its
+// columns. It slides in from the right as it opens and out as it closes. nil with no card open.
+func (a *App) cardPanel(ctx *ui.Context) ui.Element {
 	id := a.openID.Get()
 	th, ok := a.thread(id)
 	if id == "" || !ok || !isCard(th) {
 		return nil
 	}
 	t := ctx.Theme()
-	return ui.Div().Column().Grow(1).Basis(ui.Px(0)).MinWidth(ui.Px(minW)).MaxWidth(ui.Px(cardPanelMax)).Height(ui.Full).
-		Radius(radiusL).Border(1, t.Border).Background(t.Background).ClipContent().
-		Key("card-panel").Label(th.Title).
+	slide := ui.Animation{Duration: 180 * time.Millisecond, Easing: ease.OutCubic}
+	return ui.Div().Column().Absolute().Top(0).Right(0).Bottom(0).Width(ui.Px(a.sheetWidth(a.boardW.Get()))).
+		ZIndex(10).BorderEdges(ui.Edges{Left: 1}, t.BorderStrong).Background(t.Background).Shadow(ui.ShadowLg).
+		ClipContent().Key("card-panel").Label(th.Title).
+		Enter(ui.Slide(48, 0).Opacity(0), slide).
+		Exit(ui.Slide(48, 0).Opacity(0), ui.Animation{Duration: 140 * time.Millisecond, Easing: ease.OutCubic}).
 		Child(ui.Component(a.threadPanel))
 }

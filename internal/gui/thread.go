@@ -316,12 +316,12 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 	stat := ui.Div().Row().Gap(6).Shrink(0).
 		Child(ui.Text(fmt.Sprintf("+%d", added)).FontSize(12).Medium().TextColor(t.Success).NoWrap()).
 		Child(ui.Text(fmt.Sprintf("−%d", removed)).FontSize(12).Medium().TextColor(t.Danger).NoWrap())
-	// The header is two rows. The title shares the first with the small controls (tools): the checks, the
-	// folder's buttons, More and Close. The wide ones that land the thread (land) are in the second,
+	// The header is two rows. The title shares the first with the small controls (tools): the pull
+	// request's link and its checks, the folder's buttons, More and Close. The wide ones that land the thread (land) are in the second,
 	// beside where the thread is, so a long button never squeezes the title.
 	// A compact window has no room for the folder's buttons beside the title: they are in More there.
 	compact := isCompact(ctx)
-	tools := ui.Div().Row().Align(ui.Center).Gap(space1).Shrink(0).Child(a.headerChecks(ctx, th))
+	tools := ui.Div().Row().Align(ui.Center).Gap(space1).Shrink(0).Child(a.prLink(ctx, th)).Child(a.headerChecks(ctx, th))
 	if th.Dir != "" && launch.Available && !compact {
 		dir := th.Dir
 		tools = tools.
@@ -331,9 +331,6 @@ func (a *App) threadPanel(ctx *ui.Context) ui.Element {
 				OnClick(func() { a.openTerminal(dir) }))
 	}
 	land := a.cardActions(ctx, th) // Review, or Stop while it works
-	if pr := a.prLink(ctx, th); pr != nil {
-		land = append(land, pr)
-	}
 	l := a.landAction(ctx, th, true)
 	if l != nil {
 		land = append(land, l)
@@ -520,48 +517,29 @@ func (a *App) workingLine(ctx *ui.Context, th core.ThreadView) ui.Element {
 			Child(ui.Text(step).FontSize(12).TextColor(t.TextMuted).Truncate()))
 }
 
-// panelWidth estimates the thread panel's width from the window and the split's size.
+// panelWidth is the open card's width: the board's sheet, or a compact window, which the card fills.
 func (a *App) panelWidth(ctx *ui.Context) float32 {
-	w, _ := ctx.WindowSize()
 	if isCompact(ctx) {
-		return w // the thread fills a compact window
+		w, _ := ctx.WindowSize()
+		return w
 	}
-	if l := a.panelSize.Get(); l.Unit == ui.Px(0).Unit {
-		return l.Value
-	}
-	// The split's length is the window less the rail; the pane's padding takes space2 of it.
-	return (w-railW(ctx)-space2)*a.panelGoal/100 - space2
+	return a.sheetWidth(a.boardW.Get())
 }
 
 // splitMinWidth is the narrowest panel that shows a diff side by side.
 const splitMinWidth = 640
 
-// widenFor reports whether the thread panel can be at least px wide, and widens it if it can.
-// Asking without room changes nothing.
+// widenFor reports whether the open card can be at least px wide: its sheet can widen to px on the
+// board. Asking changes nothing; the caller widens on click (see segmented), so a render doesn't resize.
 func (a *App) widenFor(ctx *ui.Context, px float32) bool {
 	if a.panelWidth(ctx) >= px {
 		return true
 	}
-	if isCompact(ctx) {
-		return false
-	}
-	w, _ := ctx.WindowSize()
-	length := w - railW(ctx) - space2
-	pct := (px + space2) / length * 100
-	if pct > 75 || length-px < 340 {
-		return false
-	}
-	// Only report here; the caller widens on click (see segmented), so a render doesn't resize.
-	return true
+	return !isCompact(ctx) && a.boardW.Get()-cardSheetGap >= px
 }
 
-// widenNow widens the panel to px.
-func (a *App) widenNow(ctx *ui.Context, px float32) {
-	w, _ := ctx.WindowSize()
-	pct := (px + space2) / (w - railW(ctx) - space2) * 100
-	a.panelGoal = pct
-	a.panelSize.Set(ui.Percent(pct))
-}
+// widenNow widens the card's sheet to px.
+func (a *App) widenNow(ctx *ui.Context, px float32) { a.sheetGoal.Set(px) }
 
 // confirmDiscard asks before discarding a thread.
 func (a *App) confirmDiscard(th core.ThreadView) {

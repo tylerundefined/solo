@@ -83,7 +83,7 @@ func TestShots(t *testing.T) {
 		{"changes", func(a *App, f *fakeBackend) { diffSplit.Set(false); a.openThread("c3d4e5f6-forms", "changes") }},
 		{"split", func(a *App, f *fakeBackend) {
 			diffSplit.Set(true)
-			a.panelGoal = 60 // as if Split had widened the panel to fit
+			a.sheetGoal.Set(splitMinWidth) // as if Split had widened the sheet to fit
 			a.openThread("c3d4e5f6-forms", "changes")
 		}},
 		{"working", func(a *App, f *fakeBackend) { a.openThread("a1f3c9d2-oauth", "conversation") }},

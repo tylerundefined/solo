@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/tyler-builds/jamb/access"
-	"github.com/tyler-builds/jamb/ui"
 	"github.com/tyler-builds/jamb/ui/uitest"
 
 	"github.com/tyler-builds/solo/internal/core"
@@ -160,7 +159,7 @@ func TestThreadHeaderChecksWhenNone(t *testing.T) {
 	}
 
 	openChecksThread(a, u, checksRunningID)
-	a.panelSize.Set(ui.Px(headerChecksMinWidth - 40))
+	a.sheetGoal.Set(headerChecksMinWidth - 40)
 	u.Settle()
 	if got := u.Get("thread-checks-" + checksRunningID).Text(); got != "" {
 		t.Errorf("a narrow panel spells out the checks: %q", got)
