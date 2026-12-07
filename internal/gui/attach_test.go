@@ -179,7 +179,8 @@ func TestFailedUpload(t *testing.T) {
 	f.mu.Unlock()
 	u.ByRole(access.RoleButton, "Try again").Click()
 	waitNode(u, access.RoleGroup, "notes.txt: didn't attach", true)
-	u.WaitFor("the file to arrive", func() bool { return !hasNode(u, access.RoleGroup, "notes.txt, attaching") })
+	// The retry may not have started yet, so wait for Send to take the file rather than for "attaching" to go.
+	u.WaitFor("the file to arrive", func() bool { return !u.ByRole(access.RoleButton, "Send").Disabled() })
 	u.Press("enter")
 	if refs := sentWith(t, u, f, "With notes"); len(refs) != 1 || !core.IsFileAttachment(refs[0]) {
 		t.Fatalf("sent with %v", refs)
