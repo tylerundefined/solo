@@ -115,7 +115,7 @@ func cardPRs(th core.ThreadView) []*forge.PR {
 	return nil
 }
 
-// boardView is the board: its columns, and the open card over the ones beside its own.
+// boardView is the board: its columns, and the open card in a sheet over them.
 func (a *App) boardView(ctx *ui.Context) ui.Element {
 	t := ctx.Theme()
 	cols := map[string][]core.ThreadView{}
@@ -156,69 +156,16 @@ func (a *App) boardView(ctx *ui.Context) ui.Element {
 		return ui.Div().Column().Size(ui.Full, ui.Full).Background(t.Background).ScrollY().Child(board)
 	}
 	board := ui.Div().Row().Gap(boardGap).Padding(boardPad).Height(ui.Full).MinWidth(ui.Px(0)).Align(ui.Stretch)
-	// An open card takes the place of the columns right of the one it opened beside (from the last,
-	// those left of it); the columns still shown narrow, to their least, so it has room.
-	anchor := -1
-	if th, ok := a.thread(a.openID.Get()); ok && isCard(th) {
-		anchor = columnIndex(a.openCol.Get())
+	for _, c := range boardColumns {
+		board = board.Child(a.boardColumnView(ctx, c.key, c.title, c.empty, cols, false))
 	}
-	last := len(boardColumns) - 1
-	colW, panelMin := a.openColumnWidth(anchor)
-	panel := a.cardPanel(ctx, panelMin)
-	placed := false
-	for i, c := range boardColumns {
-		if anchor >= 0 && ((anchor < last && i > anchor) || (anchor == last && i < anchor)) {
-			if !placed {
-				board, placed = board.Child(panel), true
-			}
-			continue
-		}
-		col := a.boardColumnView(ctx, c.key, c.title, c.empty, cols, false)
-		if colW > 0 {
-			col = col.Grow(0).Shrink(0).Basis(ui.Px(colW)).Width(ui.Px(colW)).MinWidth(ui.Px(colW))
-		}
-		board = board.Child(col)
-	}
+	// The open card is a sheet over the columns, against the board's right edge.
 	return ui.Div().Column().Size(ui.Full, ui.Full).OnResize(func(w, _ float32) {
 		if a.boardW.Peek() != w {
 			a.boardW.Set(w)
 		}
-	}).Child(ui.Div().Column().Size(ui.Full, ui.Full).ScrollX().Child(board))
-}
-
-// cardPanelMin and cardPanelMax are the open card's narrowest and widest: the columns beside it give
-// way to it down to their least, and take what it leaves past its widest. On a board too narrow for
-// both, the columns go down to openColMin and the card to cardPanelLeast, so it all fits.
-const (
-	cardPanelMin   = 480
-	cardPanelMax   = 600
-	cardPanelLeast = 400
-	openColMin     = 170
-)
-
-// openColumnWidth is the width of each column still shown beside a card that opened beside column
-// anchor (their share of the board, less what the card needs, but no less than their least), and the
-// card's narrowest. 0 (their share, as laid out) with no card open.
-func (a *App) openColumnWidth(anchor int) (colW, panelMin float32) {
-	if anchor < 0 {
-		return 0, cardPanelMin
-	}
-	n := float32(len(boardColumns))
-	shown := float32(anchor + 1)
-	if anchor == len(boardColumns)-1 {
-		shown = 1
-	}
-	w := a.boardW.Get()
-	share := (w - 2*boardPad - (n-1)*boardGap) / n
-	avail := w - 2*boardPad - shown*boardGap
-	colW = max(share, (avail-cardPanelMax)/shown) // they widen past their share rather than leave the card too wide
-	colW = min(colW, (avail-cardPanelMin)/shown)  // and narrow below it so the card has room
-	if colW >= boardColMin {
-		return colW, cardPanelMin
-	}
-	// Too narrow for both at their least: the columns give a little more, then the card does.
-	colW = max((avail-cardPanelMin)/shown, openColMin)
-	return colW, max(min(cardPanelMin, avail-shown*colW), cardPanelLeast)
+	}).Child(ui.Div().Column().Size(ui.Full, ui.Full).ScrollX().Child(board)).
+		Child(a.cardPanel(ctx))
 }
 
 // movedAt is when a card last changed column, as near as the view knows.
@@ -422,7 +369,7 @@ func (a *App) boardCard(ctx *ui.Context, th core.ThreadView) ui.Element {
 	if earlier > 0 {
 		body = body.Child(ui.Text(fmt.Sprintf("+%d earlier", earlier)).FontSize(11).TextColor(t.TextSubtle))
 	}
-	for _, s := range steps {
+	for i, s := range steps {
 		c, dotC := t.TextMuted, t.Border
 		text := ui.Text(s.text).FontSize(12).Truncate().Grow(1).MinWidth(ui.Px(0))
 		if s.newest {
@@ -430,7 +377,7 @@ func (a *App) boardCard(ctx *ui.Context, th core.ThreadView) ui.Element {
 			dotC = c
 			text = ui.Text(s.text).FontSize(12).MaxLines(2).Grow(1).MinWidth(ui.Px(0))
 		}
-		body = body.Child(ui.Div().Row().Align(ui.Start).Gap(6).MinWidth(ui.Px(0)).Key("card-step").
+		body = body.Child(ui.Div().Row().Align(ui.Start).Gap(6).MinWidth(ui.Px(0)).Key(fmt.Sprintf("card-step-%d", i)).
 			Child(ui.Div().PaddingTop(6).Shrink(0).Child(dot(dotC, 4))).
 			Child(text.TextColor(c)))
 	}

@@ -2064,8 +2064,5 @@ func (a *App) chatWidth(ctx *ui.Context) float32 {
 		return l.Value - 2*space2 // the left pane, less its inset's padding
 	}
 	chat := w - railW(ctx) - space2
-	if a.openID.Get() != "" {
-		chat -= a.panelWidth(ctx) + space2
-	}
 	return min(chat, chatMaxWidth+2*space6)
 }

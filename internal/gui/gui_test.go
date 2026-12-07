@@ -117,7 +117,7 @@ func TestOpenThreadIsToldToTheBackend(t *testing.T) {
 	a, u := newUI(t, f)
 	u.Click("card-c3d4e5f6-forms")
 	u.WaitFor("the card to open", func() bool { u.Frame(); return a.openID.Peek() != "" })
-	u.Frame()
+	u.Settle() // the sheet slides in
 	u.ByRole(access.RoleButton, "Close card").Click()
 	u.WaitFor("the thread to close", func() bool { u.Frame(); return a.openID.Peek() == "" })
 	u.Frame()

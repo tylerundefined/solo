@@ -64,16 +64,15 @@ type App struct {
 	compactBoard *ui.Signal[bool]                              // a compact window shows the board, not Solo's chat
 	compact      bool                                          // the window is compact, as of its last render (UI thread only)
 	openID       *ui.Signal[string]                            // the open card
-	openCol      *ui.Signal[string]                            // the column the open card opened beside (cardview.go)
 	boardW       *ui.Signal[float32]                           // the board's width, as last laid out
 	chatSize     *ui.Signal[ui.Length]                         // the left pane's width: todos and Solo's chat
 	doneHover    *ui.Signal[string]                            // the Done card under the pointer (board.go)
 	openTab      *ui.Signal[string]
 	cfg          *ui.Signal[core.Settings]
-	// The thread panel's share of the center, which the user can drag, and its open/close animation.
-	panelSize       *ui.Signal[ui.Length]
+	// The open card's sheet: the width it opens to (widened for a side-by-side diff), and its open/close
+	// state.
+	sheetGoal       *ui.Signal[float32]
 	panelAnim       *ui.Signal[float32] // 0 closed … 1 open
-	panelGoal       float32             // the size, in percent, the panel opens to
 	animStop        func()
 	settings        *ui.Signal[bool]
 	usageOpen       *ui.Signal[bool] // the Usage page is open (usagepage.go)
@@ -209,15 +208,13 @@ func New(b Backend) *App {
 		navSel:          ui.NewSignal("orchestrator"),
 		compactBoard:    ui.NewSignal(false),
 		openID:          ui.NewSignal(""),
-		openCol:         ui.NewSignal(core.CardColWorking),
 		boardW:          ui.NewSignal[float32](0),
 		chatSize:        ui.NewSignal(ui.Px(456)),
 		doneHover:       ui.NewSignal(""),
 		openTab:         ui.NewSignal("conversation"),
 		cfg:             ui.NewSignal(b.Settings()),
-		panelSize:       ui.NewSignal(ui.Percent(50)),
+		sheetGoal:       ui.NewSignal[float32](cardSheetW),
 		panelAnim:       ui.NewSignal[float32](0),
-		panelGoal:       50,
 		settings:        ui.NewSignal(false),
 		usageOpen:       ui.NewSignal(false),
 		confirm:         ui.NewSignal[*confirmation](nil),
@@ -842,7 +839,7 @@ func inset(ctx *ui.Context, content ui.Element) *ui.DivElement {
 }
 
 // center is the one screen: on the left, the user's todos over Solo's chat, with the usage limits at
-// its foot; on the right, the board, where a card opens over the columns beside its own. The user can
+// its foot; on the right, the board, where a card opens in a sheet from its right edge. The user can
 // drag the divider between them.
 func (a *App) center(ctx *ui.Context) ui.Element {
 	t := ctx.Theme()
@@ -901,16 +898,8 @@ func (a *App) compactCenter(ctx *ui.Context) ui.Element {
 	return ui.Div().Column().Size(ui.Full, ui.Full).BorderEdges(ui.Edges{Top: 1}, t.Border).Child(pane)
 }
 
-// openThread opens a card, on a tab ("conversation" or "changes"), over the columns beside the one it
-// is in, or where it already is open.
+// openThread opens a card, on a tab ("conversation" or "changes"), in the board's sheet.
 func (a *App) openThread(id, tab string) {
-	if a.openID.Peek() != id {
-		col := core.CardColWorking
-		if th, ok := a.thread(id); ok {
-			col = boardColumn(th)
-		}
-		a.openCol.Set(col)
-	}
 	a.openTab.Set(tab)
 	a.openID.Set(id)
 	a.snapPanel(1)
