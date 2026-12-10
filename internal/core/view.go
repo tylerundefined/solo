@@ -236,7 +236,7 @@ type WorkerSpec struct {
 	Prompt string
 	Model  string   // empty: Settings.WorkerModel
 	Effort string   // empty: Settings.WorkerEffort
-	Base   string   // branch to start from; empty: the repository's current branch
+	Base   string   // branch to start from; empty: each repository's default branch (git.LatestBase)
 	Images []string // image files to send with the prompt
 	Files  []string // other files to send with it (ImportFile): the thread is told their paths
 	// Scratch: the user started it only to try or test something, not to land it (SetScratch).

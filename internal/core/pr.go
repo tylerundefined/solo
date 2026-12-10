@@ -115,6 +115,7 @@ func (c *Core) openOne(ctx context.Context, v ThreadView, p PartView, draft bool
 	if err != nil {
 		return forge.PR{}, "", fmt.Errorf("pushing %s to %s: %w", p.Branch, p.Name, err)
 	}
+	p.BaseBranch = c.prBase(ctx, v.ID, p)
 	title, body := c.prText(ctx, v, p)
 	// The forge gets its own time, however long the text took: a slow skill costs its text, not the
 	// pull request.
@@ -136,6 +137,38 @@ func (c *Core) openOne(ctx context.Context, v ThreadView, p PartView, draft bool
 	settleChecks(&pr, p.Worktree) // as applyPR records it
 	c.applyPR(v.ID, p.Repo, pr, PROpened)
 	return pr, body, nil
+}
+
+// prBase is the branch a part's pull request goes into: the one it started from, when origin has it.
+// A branch that was only ever local (or was deleted on origin since) can't take a pull request, so it
+// goes into origin's default branch instead, which the part then follows as its base. When origin
+// can't be asked, it is the branch it started from, and the forge says what's wrong.
+func (c *Core) prBase(ctx context.Context, threadID string, p PartView) string {
+	base := p.BaseBranch
+	if base != "" {
+		if has, ok := git.RemoteHasBranch(ctx, p.Worktree, base); has || !ok {
+			return base
+		}
+	}
+	def := git.RemoteDefaultBranch(ctx, p.Worktree)
+	if def == "" || def == base {
+		return base
+	}
+	c.mu.Lock()
+	if t := c.threads[threadID]; t != nil {
+		if tp := t.part(p.Repo); tp != nil {
+			tp.BaseBranch = def
+			t.row.UpdatedAt = now()
+			if err := c.saveLocked(t); err != nil {
+				c.log.Warn("core: saving a part's new base branch", "thread", threadID, "err", err)
+			}
+		}
+	}
+	c.mu.Unlock()
+	if base != "" {
+		c.addNotice(threadID, "warning", fmt.Sprintf("origin of %s has no branch %s, so the %s goes into its default branch, %s.", p.Name, base, p.Forge.Noun(), def))
+	}
+	return def
 }
 
 // inRepo is " in api" for a multi-repository thread, else "".
