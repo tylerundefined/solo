@@ -373,3 +373,48 @@ func TestInBaseAfterSquashMerge(t *testing.T) {
 		t.Fatal("a commit made after the squash counted as in main")
 	}
 }
+
+// TestDefaultBranchFromRemote: a repository whose origin uses develop, with a local main and no
+// origin/HEAD recorded (a remote added by hand), starts from origin's develop, not the local main.
+func TestDefaultBranchFromRemote(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	up := newRepo(t, filepath.Join(root, "up"))
+	must(t, up, "branch", "-m", "main", "develop")
+	origin := filepath.Join(root, "origin.git")
+	must(t, root, "clone", "-q", "--bare", up, origin)
+	repo := newRepo(t, filepath.Join(root, "repo")) // on main, which origin doesn't have
+	must(t, repo, "remote", "add", "origin", origin)
+	must(t, repo, "fetch", "-q", "origin")
+
+	if got := RemoteDefaultBranch(ctx, repo); got != "develop" {
+		t.Fatalf("RemoteDefaultBranch = %q", got)
+	}
+	if has, ok := RemoteHasBranch(ctx, repo, "main"); has || !ok {
+		t.Fatalf("RemoteHasBranch(main) = %v, %v", has, ok)
+	}
+	if has, ok := RemoteHasBranch(ctx, repo, "develop"); !has || !ok {
+		t.Fatalf("RemoteHasBranch(develop) = %v, %v", has, ok)
+	}
+	b, err := LatestBase(ctx, repo, "")
+	if err != nil || b.Branch != "develop" || b.Ref != "origin/develop" {
+		t.Fatalf("LatestBase = %+v, %v", b, err)
+	}
+	if got := DefaultBranch(ctx, repo); got != "develop" {
+		t.Fatalf("DefaultBranch after LatestBase = %q", got)
+	}
+
+	// A named branch the repository doesn't have says so in a way callers can tell apart.
+	_, err = LatestBase(ctx, repo, "release")
+	var nb *NoBranchError
+	if !errors.As(err, &nb) || nb.Branch != "release" {
+		t.Fatalf("LatestBase(release) = %v", err)
+	}
+
+	// Without origin/HEAD and offline, origin's master still beats a local main.
+	solo := newRepo(t, filepath.Join(root, "solo"))
+	must(t, solo, "update-ref", "refs/remotes/origin/master", "HEAD")
+	if got := DefaultBranch(ctx, solo); got != "master" {
+		t.Fatalf("DefaultBranch = %q, want master", got)
+	}
+}

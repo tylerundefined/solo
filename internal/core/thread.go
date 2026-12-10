@@ -519,6 +519,14 @@ func (c *Core) makeWorktrees(ctx context.Context, id string) error {
 	}
 	for i := range parts {
 		base, err := git.LatestBase(ctx, repos[i], parts[i].BaseBranch)
+		// The base branch named for a card spanning several repositories is for those that have it: one
+		// repository's main is another's master or develop. The others start from their own default.
+		var nb *git.NoBranchError
+		if err != nil && len(repos) > 1 && parts[i].BaseBranch != "" && errors.As(err, &nb) {
+			if base, err = git.LatestBase(ctx, repos[i], ""); err == nil {
+				c.addNotice(id, "info", fmt.Sprintf("%s has no branch %s, so it starts from its default branch, %s.", filepath.Base(repos[i]), nb.Branch, base.Branch))
+			}
+		}
 		if err != nil {
 			undo()
 			return fmt.Errorf("%s: %w", filepath.Base(repos[i]), err)

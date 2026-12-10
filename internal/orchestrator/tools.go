@@ -80,7 +80,7 @@ var toolSpecs = []agent.ToolSpec{
 			"prompt":{"type":"string","description":"The complete, self-contained task for the worker."},
 			"model":{"type":"string","description":"Optional model alias (opus, sonnet, haiku) or ID."},
 			"effort":{"type":"string","description":"Optional effort level (low, medium, high, xhigh, max); default from Settings."},
-			"base":{"type":"string","description":"Optional branch to start from; default is the repository's current branch."},
+			"base":{"type":"string","description":"Optional branch to start from, only when the user names one. Leave it out otherwise: each repository then starts from the latest commit of its own default branch on origin (main in one, master or develop in another). With several repositories, those without this branch start from their default."},
 			"images":{"type":"array","items":{"type":"string"},"description":"Optional paths of image files to send with it, such as the attached images the user gave you."},
 			"files":{"type":"array","items":{"type":"string"},"description":"Optional paths of other files to send with it (documents, archives, logs, data; any kind), such as the attached files the user gave you. Each is copied for the thread, which is told its path and reads it with its tools. An image passed here goes as a file to read, not as a picture."},
 			"todo":{"type":"string","description":"Optional ID of a todo (from add_todo or list_todos) that this thread's work finishes: the app ticks it off when the work lands. Leave it out when the thread does only part of the todo."},

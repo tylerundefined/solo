@@ -738,19 +738,73 @@ type Base struct {
 	FetchErr error
 }
 
-// DefaultBranch is the repository's default branch: origin's HEAD, else main or master, else "".
+// DefaultBranch is the repository's default branch: origin's HEAD, else main or master on origin, else
+// main or master here, else "". A local main doesn't win over origin's master: the remote's is the one
+// pull requests go to.
 func DefaultBranch(ctx context.Context, repo string) string {
 	if head, err := Run(ctx, repo, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"); err == nil {
 		return strings.TrimPrefix(head, "origin/")
 	}
-	for _, c := range []string{"main", "master"} {
-		for _, ref := range []string{"refs/remotes/origin/" + c, "refs/heads/" + c} {
-			if _, err := Run(ctx, repo, "rev-parse", "--verify", "-q", ref+"^{commit}"); err == nil {
+	for _, prefix := range []string{"refs/remotes/origin/", "refs/heads/"} {
+		for _, c := range []string{"main", "master"} {
+			if _, err := Run(ctx, repo, "rev-parse", "--verify", "-q", prefix+c+"^{commit}"); err == nil {
 				return c
 			}
 		}
 	}
 	return ""
+}
+
+// learnRemoteHead records origin's default branch as refs/remotes/origin/HEAD when it isn't recorded,
+// as in a clone made by some tools or a remote added by hand, by asking origin. It needs the network;
+// a failure leaves it unrecorded.
+func learnRemoteHead(ctx context.Context, repo string) {
+	if _, err := Run(ctx, repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"); err == nil {
+		return
+	}
+	if b := RemoteDefaultBranch(ctx, repo); b != "" {
+		_, _ = Run(ctx, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+b)
+	}
+}
+
+// RemoteDefaultBranch asks origin for its default branch (its HEAD); "" when it can't say. It needs the
+// network.
+func RemoteDefaultBranch(ctx context.Context, repo string) string {
+	fctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := Run(fctx, repo, "ls-remote", "--symref", "origin", "HEAD")
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(out, "\n") {
+		// ref: refs/heads/main\tHEAD
+		if rest, ok := strings.CutPrefix(l, "ref: refs/heads/"); ok {
+			if b, _, ok := strings.Cut(rest, "\t"); ok {
+				return b
+			}
+		}
+	}
+	return ""
+}
+
+// RemoteHasBranch asks origin whether it has branch. ok is false when origin couldn't be asked.
+func RemoteHasBranch(ctx context.Context, repo, branch string) (has, ok bool) {
+	fctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	out, err := Run(fctx, repo, "ls-remote", "--heads", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return false, false
+	}
+	return out != "", true
+}
+
+// NoBranchError is a base branch a repository doesn't have, here or on origin.
+type NoBranchError struct {
+	Branch, Repo string
+}
+
+func (e *NoBranchError) Error() string {
+	return fmt.Sprintf("branch %q not found in %s", e.Branch, filepath.Base(e.Repo))
 }
 
 // LatestBase finds the branch a new worktree starts from, and fetches it so the worktree starts from
@@ -765,6 +819,9 @@ func LatestBase(ctx context.Context, repo, want string) (Base, error) {
 	}
 	branch := want
 	if branch == "" {
+		if hasOrigin {
+			learnRemoteHead(ctx, repo)
+		}
 		branch = DefaultBranch(ctx, repo)
 	}
 	if branch == "" {
@@ -784,7 +841,7 @@ func LatestBase(ctx context.Context, repo, want string) (Base, error) {
 		}
 	}
 	if !exists(b.Ref) {
-		return Base{}, fmt.Errorf("branch %q not found in %s", branch, filepath.Base(repo))
+		return Base{}, &NoBranchError{Branch: branch, Repo: repo}
 	}
 	return b, nil
 }
